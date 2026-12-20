@@ -19,7 +19,7 @@ Description: update window for apt and Flatpak, with Ubuntu Pro (ESM) status
  where the Ubuntu Pro client is installed, the universe fixes Canonical
  publishes only to Ubuntu Pro subscribers, with any free remedy. It also keeps
  yt-dlp (the nightly build, signature-checked against the pinned yt-dlp key)
- and a pinned Deno in /usr/local/bin.
+ and a pinned Deno (arm64) in /usr/local/bin.
  .
  The window's root work goes through one small helper started with pkexec,
  which asks for the password each time: fixed commands, checked arguments, no

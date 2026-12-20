@@ -5,7 +5,7 @@ the helper's code is the real one, with its paths in a temp dir and GitHub stubb
 
     python3 -m unittest discover -s tests
 """
-import hashlib, importlib.machinery, importlib.util, json, os, sys, tempfile, types, unittest, urllib.error
+import hashlib, importlib.machinery, importlib.util, json, os, sys, tempfile, time, types, unittest, urllib.error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
@@ -43,7 +43,7 @@ class Window(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); t = self.tmp.name
         self.saved = {k: getattr(H, k) for k in ("TOOLS_JSON", "TOOLS_STATE", "latest_tag", "https_get", "sig_ok")}
-        self.saved_code = W.helper_code
+        self.saved_code, self.saved_wait = W.helper_code, W.TOOLS_WAIT
         W.helper_code = lambda: H
         H.TOOLS_STATE = os.path.join(t, "state")
         os.makedirs(os.path.join(t, "bin"))
@@ -142,12 +142,16 @@ class Window(unittest.TestCase):
         self.put(self.deno, b"someone's deno", 0o644)
         self.check("deno", "unticked", "Replace", "not installed by Pro Updates")
 
-    def test_deno_first_offer_with_yt_dlp_is_ticked(self):
-        self.put(self.yt, self.latest)
+    def test_deno_offered_ticked_with_our_yt_dlp(self):
+        self.put(self.yt, self.latest, record=TAG, tool="yt-dlp")
         self.check("deno", "ticked", "Install Deno", "yt-dlp needs it")
 
-    def test_deno_removed_after_install_is_unticked(self):
+    def test_deno_unticked_with_someone_elses_yt_dlp(self):
         self.put(self.yt, self.latest)
+        self.check("deno", "unticked", "Install Deno")
+
+    def test_deno_removed_after_install_is_unticked(self):
+        self.put(self.yt, self.latest, record=TAG, tool="yt-dlp")
         H.write_state("deno", hashlib.sha256(self.deno_pin).hexdigest(), "2.9.9")   # installed once, then removed
         self.check("deno", "unticked", "Install Deno")
 
@@ -157,6 +161,33 @@ class Window(unittest.TestCase):
     def test_deno_no_pin_for_this_arch(self):
         self.tools["deno"]["builds"] = {"riscv128": self.tools["deno"]["builds"][ARCH]}; self.write_tools()
         self.check("deno", None, "no build is pinned")
+
+    def test_slow_github_still_shows_deno(self):
+        def slow(repo): time.sleep(1.5); return TAG
+        H.latest_tag = slow; W.TOOLS_WAIT = 0.2
+        try:
+            rows = self.rows()
+        finally:
+            W.TOOLS_WAIT = self.saved_wait
+        self.assertIsNone(rows["yt-dlp"]["offer"]); self.assertIn("did not answer within 0.2 s", rows["yt-dlp"]["text"])
+        self.assertIn("deno", rows)
+
+    def test_run_reports_files_that_cannot_start(self):
+        p = os.path.join(self.tmp.name, "not-a-program"); self.put(p, b"no exec bit", 0o644)
+        r = W.run([p, "--version"])
+        self.assertEqual(r.returncode, 126)
+
+    def test_loading_the_helper_writes_no_bytecode(self):
+        d = os.path.join(self.tmp.name, "libexec"); os.makedirs(d)
+        copy = os.path.join(d, "pro-updates-helper")
+        with open(os.path.join(ROOT, "pro-updates-helper"), "rb") as src, open(copy, "wb") as dst: dst.write(src.read())
+        saved = (W.HELPER, sys.dont_write_bytecode)
+        W.HELPER, sys.dont_write_bytecode = copy, False
+        try:
+            self.saved_code()
+        finally:
+            W.HELPER, sys.dont_write_bytecode = saved
+        self.assertEqual(os.listdir(d), ["pro-updates-helper"])
 
     # ── the scan as a whole ──────────────────────────────────────────────
     def test_scan_never_raises(self):

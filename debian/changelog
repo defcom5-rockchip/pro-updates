@@ -9,8 +9,8 @@ pro-updates (2.0.0) resolute; urgency=medium
   * Deno, which yt-dlp needs for YouTube, is pinned: one release (2.9.9, arm64)
     by the checksums of its download and of the program in it
     (/usr/share/pro-updates/tools.json). The window installs or repairs
-    exactly that file, and offers it ticked the first time yt-dlp is there
-    without it.
+    exactly that file, offered ticked while the yt-dlp there is Pro Updates'
+    own and Deno was never installed by it.
   * New helper command install-tools (yt-dlp and/or deno, one password for
     both): https only, no proxy, signature or pinned checksums, a test run as
     nobody (no input, own session, process group stopped afterwards) that must
@@ -18,6 +18,9 @@ pro-updates (2.0.0) resolute; urgency=medium
     install at a time. On any failure the old file stays; a file Pro Updates
     did not install is backed up first. What it installed is recorded in
     /var/lib/pro-updates/tools/. The window never runs a file it finds there.
+  * A lock only root can open keeps tool installs one at a time; downloads
+    have a deadline; a refusal names the tool; a dismissed apt password
+    stops the tool install too.
   * Removing Pro Updates leaves yt-dlp and Deno in /usr/local/bin.
   * Depends on gpgv, ca-certificates and python3 (>= 3.11).
 

@@ -53,22 +53,29 @@ systemd user unit; install). Hidden when there are none.
 - **Deno**, the JavaScript runtime yt-dlp needs for YouTube, **pinned**: one release, by the
   checksums of its download and of the program in it (`data/tools.json`), checked against
   the release's GitHub attestation when the pin was made. Pinned for arm64 (aarch64) only.
-  The window installs or repairs exactly that file, and offers it ticked the first time
-  yt-dlp is there without it. A newer Deno comes with a newer Pro Updates.
+  The window installs or repairs exactly that file. It is offered ticked while the yt-dlp
+  there is Pro Updates' own and Pro Updates never installed Deno; unticked otherwise (also
+  after you removed a Deno it had installed). A newer Deno comes with a newer Pro Updates.
 
 Each install downloads over https only (no proxy), checks the signature or the pins, runs
 the new file once as `nobody` (no input, no terminal, its whole process group stopped
 afterwards; it must report the version it was downloaded as), and only then moves it over
 the old one in one step. On any failure the old file stays as it was. One tool install runs
-at a time, and one password covers both tools. What Pro Updates installed is recorded in
+at a time, and one password covers both tools (a dismissed apt password stops the tools too). What Pro Updates installed is recorded in
 `/var/lib/pro-updates/tools/`. The window never runs a program it finds there; it only
 compares checksums.
 
 Trade-offs and what they mean for you:
 
-- **The test run has the network.** It runs a file that already passed its signature or
-  pin check, only to prove that it starts; closing the network for it would need more
-  machinery than the check is worth.
+- **The test run is a check, not a sandbox.** It runs a file that already passed its
+  signature or pin check, only to prove that it starts and names its version. It has the
+  network, it uses the shared `nobody` account, and a child process that leaves its process
+  group outlives it; closing those would need more machinery than the check is worth.
+- **One polkit action** covers the window's apt work and the tool downloads; either asks
+  for the administrator password.
+- **Downloads have a deadline**: each file within 600 s (one silent read can add 30 s),
+  so Deno's 41 MB download needs about 70 KB/s. The window waits 20 s for GitHub's answer
+  about the newest nightly, then shows the section without it.
 - **The pins move only with Pro Updates.** If yt-dlp starts signing with a new key, the
   window says the check failed and installs nothing until a Pro Updates with the new key
   is installed. If yt-dlp ever needs a newer Deno than the pinned one, YouTube still plays
@@ -79,7 +86,8 @@ Trade-offs and what they mean for you:
   (offered unticked). To go back to an older nightly on purpose:
   `sudo yt-dlp --update-to nightly@TAG`.
 - **Another yt-dlp first on your PATH** (pip or pipx in `~/.local/bin`) is the one your
-  programs run. yt-dlp looks for Deno next to Python's scripts first, which is
+  programs run. `/usr/local/bin/yt-dlp` itself runs with the first `python3` on your PATH
+  (its first line is `#!/usr/bin/env python3`); the test run used `/usr/bin/python3`. yt-dlp looks for Deno next to Python's scripts first, which is
   `/usr/local/bin` here; another Deno needs `--js-runtimes deno:/path/to/deno`.
 - **Removing Pro Updates leaves both programs** in `/usr/local/bin` (they are not files of
   the package), and nothing updates them any more; `sudo rm /usr/local/bin/yt-dlp

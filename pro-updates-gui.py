@@ -517,7 +517,7 @@ def gated_scan(d):
                                "free_state": state, "free_origin": origin})
 
 def gather():
-    tools = {}                 # GitHub is asked alongside the apt work, not after it
+    tools = {}                 # GitHub is asked alongside the apt work (tools_scan waits for it at most TOOLS_WAIT s)
     probe = threading.Thread(target=lambda: tools.update(tools_scan()), daemon=True); probe.start()
     d = {"gated": [], "libs": [], "apt": [], "apt_sec": 0, "flatpak": [], "flatpak_errors": [],
          "held": held(), "our_holds": our_holds()}
@@ -560,9 +560,8 @@ def gather():
                 d["flatpak"].append({"ref": ref, "scope": scope, "kind": kind,
                                      "appid": appid, "arch": arch, "branch": branch})
     d["builds"] = build_rows()
-    probe.join(TOOLS_WAIT)
-    d["tools"] = (dict(tools) if not probe.is_alive() else
-                  {"error": f"GitHub did not answer within {TOOLS_WAIT} s; reopen the window to check again", "rows": []})
+    probe.join()
+    d["tools"] = tools
     d["vendors"] = [(p, *candidate_origin(p)) for p in VENDOR_APPS if is_installed(p)]
     # "vendors only" is a policy, and a system declares it by shipping the vendor pin
     # file. Elsewhere (stock Ubuntu: Firefox is a snap) only Armbian's mirror copies count.
@@ -579,7 +578,7 @@ def gather():
     return d
 
 # ── ⑤ yt-dlp and Deno ────────────────────────────────────────────────────────
-TOOLS_WAIT = 20          # seconds the scan waits, after its own work, for GitHub's answer
+TOOLS_WAIT = 20          # seconds the scan waits for GitHub's answer about the yt-dlp nightly
 
 def helper_code():
     """The root helper's own tool code, loaded as a module: the window checks with exactly
@@ -600,10 +599,22 @@ def installed(H, tool, dest):
 
 def tool_row(tool, offer, text): return {"tool": tool, "offer": offer, "text": text}
 
+def nightly_within(H, y, wait):
+    """H.nightly(y), or TimeoutError after wait seconds (the asking thread is left to finish
+    on its own; the helper's timeouts end it)."""
+    box = {}
+    def ask():
+        try: box["tag"] = H.nightly(y)
+        except Exception as e: box["error"] = e
+    t = threading.Thread(target=ask, daemon=True); t.start(); t.join(wait)
+    if t.is_alive(): raise TimeoutError(f"GitHub did not answer within {wait} s; reopen the window to check again")
+    if "error" in box: raise box["error"]
+    return box["tag"]
+
 def yt_dlp_row(H, y):
     state, have = installed(H, "yt-dlp", y["dest"])
     try:
-        tag, want = H.nightly(y)
+        tag, want = nightly_within(H, y, TOOLS_WAIT)
     except H.ToolError as e:           # a bad signature or answer is not "offline"
         return tool_row("yt-dlp", None, f"⚠ yt-dlp: the nightly check failed, nothing is offered — {e}")
     except Exception as e:
@@ -614,8 +625,9 @@ def yt_dlp_row(H, y):
         return tool_row("yt-dlp", "unticked", f"Replace {y['dest']} (not installed by Pro Updates) with the nightly {tag}")
     return tool_row("yt-dlp", "unticked", f"Install the yt-dlp nightly {tag} as {y['dest']}")
 
-def deno_row(H, d, with_yt_dlp):
-    """Offered ticked the first time yt-dlp is there without it; after a removal, unticked."""
+def deno_row(H, d, our_yt_dlp):
+    """Offered ticked while the yt-dlp there is Pro Updates' own and Deno was never installed
+    by it; unticked otherwise (also after you removed a Deno it had installed)."""
     arch = os.uname().machine; pin = d["builds"].get(arch)
     if not pin: return tool_row("deno", None, f"Deno: no build is pinned for {arch} (Pro Updates pins Deno for arm64)")
     state, have = installed(H, "deno", d["dest"])
@@ -623,8 +635,8 @@ def deno_row(H, d, with_yt_dlp):
     if state == "ours": return tool_row("deno", "ticked", f"Deno {have} → {d['version']} (the new pin)")
     if state == "foreign":
         return tool_row("deno", "unticked", f"Replace {d['dest']} (not installed by Pro Updates) with the pinned Deno {d['version']}")
-    first = with_yt_dlp and not H.read_state("deno")
-    return tool_row("deno", "ticked" if first else "unticked",
+    tick = our_yt_dlp and not H.read_state("deno")
+    return tool_row("deno", "ticked" if tick else "unticked",
                     f"Install Deno {d['version']} (pinned) as {d['dest']} — yt-dlp needs it for YouTube")
 
 def tools_scan():
@@ -633,7 +645,7 @@ def tools_scan():
     try:
         H = helper_code(); t = H.load_tools()
         rows = [yt_dlp_row(H, t["yt-dlp"])]
-        rows.append(deno_row(H, t["deno"], installed(H, "yt-dlp", t["yt-dlp"]["dest"])[0] != "none"))
+        rows.append(deno_row(H, t["deno"], installed(H, "yt-dlp", t["yt-dlp"]["dest"])[0] == "ours"))
         return {"error": None, "rows": rows}
     except Exception as e:
         return {"error": f"{type(e).__name__}: {e}", "rows": []}
@@ -784,7 +796,7 @@ class App(Gtk.Window):
 
     def step(self, label, cmd):
         """One command of a job; True when it worked. Reports failures plainly."""
-        rc = self.stream(cmd)
+        rc = self.last_rc = self.stream(cmd)
         if rc == 0: return True
         # pkexec(1): 126 = the dialog was dismissed; 127 = not authorised or pkexec failed
         why = ({126: "the password dialog was dismissed", 127: "not authorised, or pkexec failed"}.get(rc, f"exit code {rc}")
@@ -1476,6 +1488,7 @@ class App(Gtk.Window):
             # name local to worker() for its whole body, and the read above it would
             # then raise UnboundLocalError before the apt phase ever started.
             pkgs = list(apt_pkgs)
+            tool_sel = list(tools)                           # local copies, for the same reason
             whole = apt_all
             if pkgs:
                 pkgs, skipped, pulled = split_by_transport(pkgs)
@@ -1501,9 +1514,11 @@ class App(Gtk.Window):
                 self.logln(f"apt: updating the lists, then {'all' if whole else len(pkgs)} package(s) (password — holds honoured)…")
                 if not self.step("apt", helper("upgrade-all") if whole else helper("upgrade", *pkgs)):
                     failed.append("apt")
-            if tools:
-                self.logln(f"⑤ {' and '.join(tools)}: download, check, test run, install (password)…")
-                if not self.step(" and ".join(tools), helper("install-tools", *tools)): failed.append(" and ".join(tools))
+                    if self.last_rc == 126 and tool_sel:         # one dismissed password dialog is enough
+                        self.logln("⑤ skipped: the password dialog was dismissed"); tool_sel = []
+            if tool_sel:
+                self.logln(f"⑤ {' and '.join(tool_sel)}: download, check, test run, install (password)…")
+                if not self.step("⑤", helper("install-tools", *tool_sel)): failed.append("⑤ (the lines above name the tool)")
             self.logln("✅ done." if not failed else "❌ finished with failures: " + ", ".join(failed))
 
         self._job(worker)

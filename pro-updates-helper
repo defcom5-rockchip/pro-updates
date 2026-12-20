@@ -75,7 +75,7 @@ PYTHON = "/usr/bin/python3"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 FPR_RE = re.compile(r"[0-9A-F]{40}")
 REPO_RE = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
-TAG_RE = re.compile(r"\d{4}\.\d{2}\.\d{2}(\.\d{1,6})?")      # yt-dlp's version and nightly tag format
+TAG_RE = re.compile(r"[0-9]{4}\.[0-9]{2}\.[0-9]{2}(\.[0-9]{1,6})?")   # yt-dlp's version and nightly tag format (ASCII digits)
 MAX_SUMS, MAX_SIG = 64 * 1024, 16 * 1024
 MAX_YTDLP, MAX_ZIP = 64 * 1024 * 1024, 160 * 1024 * 1024
 
@@ -388,7 +388,8 @@ def cmd_repair_pins(args):
 
 # ── tools outside apt: yt-dlp (signed nightly) and Deno (pinned) ──────────────
 # The window imports this file to check for updates as the user (the same code, no
-# root); only the install-* commands below change anything.
+# root); only install-tools changes anything. Pi-Desktop's image build imports it too
+# and uses load_tools, sig_ok, sums_entry, TAG_RE, tag_key and write_state: keep those.
 
 class ToolError(Exception):
     pass
@@ -437,11 +438,12 @@ def _opener(redirects):
 
 def https_get(url, limit):
     """The body of an https URL (redirects stay on https): at most limit bytes, all of it
-    within DEADLINE seconds (one stalled read may add 30 s)."""
+    within DEADLINE seconds; one read that brings nothing may add up to 30 s. At 600 s,
+    Deno's 41 MB download needs about 70 KB/s."""
     if not url.startswith("https://"): raise ToolError(f"not an https URL: {url}")
     end, data = time.monotonic() + DEADLINE, bytearray()
     with _opener(_HttpsRedirects).open(urllib.request.Request(url, headers=UA), timeout=30) as r:
-        while chunk := r.read(min(1 << 16, limit + 1 - len(data))):
+        while chunk := r.read1(min(1 << 16, limit + 1 - len(data))):     # read1: one socket read at a time
             data += chunk
             if len(data) > limit: raise ToolError(f"{url}: larger than {limit} bytes")
             if time.monotonic() > end: raise ToolError(f"{url}: not complete after {DEADLINE} s")
@@ -449,7 +451,9 @@ def https_get(url, limit):
 
 
 def latest_tag(repo):
-    """The tag GitHub's /releases/latest redirects to (no API call, so no API rate limit)."""
+    """The tag GitHub's /releases/latest redirects to (no API call, so no API rate limit).
+    Bounded only by the 30 s socket timeout of each read; the window waits for it at most
+    TOOLS_WAIT seconds."""
     url = f"https://github.com/{repo}/releases/latest"
     try:
         _opener(_NoRedirects).open(urllib.request.Request(url, headers=UA, method="HEAD"), timeout=30)
@@ -528,6 +532,7 @@ def nightly(y):
     if tag_key(tag) < tag_key(floor): raise ToolError(f"GitHub's newest nightly {tag} is older than {floor}: not going back")
     base = f"https://github.com/{y['repo']}/releases/download/{tag}/"
     sums = https_get(base + y["sums"], MAX_SUMS)
+    if sums.lstrip()[:1] == b"<": raise ToolError(f"GitHub sent a web page instead of {y['sums']} of {tag}")
     if not sig_ok(sums, https_get(base + y["sums"] + ".sig", MAX_SIG), y["keyring"], y["fingerprint"]):
         raise ToolError(f"{y['sums']} of {tag}: no good signature from the pinned yt-dlp key {y['fingerprint']}")
     return tag, sums_entry(sums, y["asset"])
@@ -535,10 +540,10 @@ def nightly(y):
 
 def self_test(argv):
     """Run a staged tool once as nobody: no stdin, no terminal (its own session), an empty
-    environment, 120 s at most, and its whole process group killed afterwards. Its stdout.
-    It still has the network: the file was already checked against its signature or pin;
-    this run only proves that it starts and names its version."""
-    out, err = "", "no answer within 120 s"
+    environment, 120 s at most; afterwards its process group is killed. Its stdout.
+    Trade-offs: it has the network, it shares the nobody account with other services, and
+    a child that leaves the process group outlives it. The file has already passed its
+    signature or pin check; this run only proves that it starts and names its version."""
     with subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           text=True, errors="replace", cwd="/", start_new_session=True,
                           user="nobody", group="nogroup", extra_groups=[],
@@ -546,7 +551,7 @@ def self_test(argv):
         try:
             out, err = p.communicate(timeout=120)
         except subprocess.TimeoutExpired:
-            pass
+            raise ToolError("the new file gave no answer within 120 s") from None
         finally:
             with contextlib.suppress(ProcessLookupError): os.killpg(p.pid, signal.SIGKILL)
     if p.returncode: raise ToolError(f"the new file does not run (exit {p.returncode}): {(err or out).strip()[-300:]}")
@@ -594,19 +599,22 @@ def install_tool(tool, data, dest, test_argv, accept, version):
             "the window will call it not installed by Pro Updates", err=True)
 
 
-def tool_job(fn):
-    """One tool install, never two at once (a lock in TOOLS_STATE). A refusal names the
-    reason and changes nothing."""
+def tool_job(tool, fn):
+    """One tool install, never two at once: a lock in TOOLS_STATE that only root can open
+    (flock needs no write access, so a readable lock file could be held by anyone). A
+    refusal names the tool and the reason, and changes nothing."""
     try:
         os.makedirs(TOOLS_STATE, mode=0o755, exist_ok=True)
-        with open(os.open(os.path.join(TOOLS_STATE, ".lock"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o644), "w") as lock:
+        fd = os.open(os.path.join(TOOLS_STATE, ".lock"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with open(fd, "w") as lock:
+            os.fchmod(fd, 0o600)
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise ToolError("another tool install is still running; try again when it has finished") from None
             return fn()
     except Exception as e:
-        say(f"refused, nothing changed: {e}", err=True)
+        say(f"refused, nothing changed: {tool}: {e}", err=True)
         return 1
 
 
@@ -619,7 +627,9 @@ def install_yt_dlp():
     say(f"yt-dlp: downloading {tag}…")
     data = https_get(f"https://github.com/{y['repo']}/releases/download/{tag}/{y['asset']}", MAX_YTDLP)
     if hashlib.sha256(data).hexdigest() != want: raise ToolError(f"the download of {tag} does not match its signed checksum")
-    # it must run, and call itself the release it was downloaded as
+    # it must run, and call itself the release it was downloaded as. (yt-dlp's own updater also
+    # reads _update_spec, which holds back builds for old Pythons; this test run with the
+    # system python3 shows the same thing directly.)
     install_tool("yt-dlp", data, y["dest"], lambda p: [PYTHON, "-I", p, "--version"],
                  lambda out: out.strip() == tag, tag)
     return 0
@@ -649,7 +659,7 @@ def cmd_install_tools(args):
     if not args or len(set(args)) != len(args) or any(a not in TOOLS for a in args):
         die("install-tools takes one or more of: " + " ".join(TOOLS))
     jobs = {"deno": install_deno, "yt-dlp": install_yt_dlp}
-    return max([tool_job(jobs[t]) for t in TOOLS if t in args])
+    return max([tool_job(t, jobs[t]) for t in TOOLS if t in args])
 
 
 def outlive_the_window():

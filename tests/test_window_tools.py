@@ -215,8 +215,8 @@ class Window(unittest.TestCase):
     # ── Apply: a dismissed password dialog stops the later password steps ──
     def apply(self, rcs, apt=True, tools=True, gated=False):
         class CB:
-            def __init__(cb, **kw): cb.__dict__.update(kw)
-            def get_active(cb): return True
+            def __init__(cb, active=True, **kw): cb.__dict__.update(kw); cb.active = active
+            def get_active(cb): return cb.active
         app = object.__new__(W.App)
         log, prompts = [], []
         app.logln, app._job, app._flathub_ok = log.append, (lambda fn: fn()), (lambda: True)
@@ -225,7 +225,7 @@ class Window(unittest.TestCase):
             return rcs.get(cmd[2] if cmd[:1] == ["pkexec"] else cmd[0], 0)
         app.stream = stream
         app.checks = {"gated": [CB(appid="org.videolan.VLC")] if gated else [], "flatpak": [],
-                      "apt": [CB(pkgname="bash")] if apt else [], "tools": [CB(tool="deno"), CB(tool="yt-dlp")] if tools else []}
+                      "apt": [CB(pkgname="bash"), CB(pkgname="zsh", active=apt != "some")] if apt else [CB(pkgname="bash", active=False)], "tools": [CB(tool="deno"), CB(tool="yt-dlp")] if tools else []}
         saved = (W.split_by_transport, W.have, W.run)
         W.split_by_transport, W.have = (lambda p: (p, {}, {})), (lambda c: c != "flatpak")
         W.run = lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="", stderr="")
@@ -241,11 +241,15 @@ class Window(unittest.TestCase):
         self.assertIn("❌ finished with failures: apt, ⑤ yt-dlp/Deno (skipped)", log)
 
     def test_apply_dismissed_flatpak_password_skips_the_rest(self):
-        prompts, log = self.apply({"install-flatpak": 126}, gated=True)
+        prompts, log = self.apply({"install-flatpak": 126}, apt="some", gated=True)   # a partial selection has a pre-flight
         self.assertEqual(prompts, ["install-flatpak"])
         self.assertTrue(any(l.startswith("❌ finished with failures:") and "apt (skipped)" in l and "⑤ yt-dlp/Deno (skipped)" in l
                             for l in log), log)
         self.assertFalse(any(l.startswith("apt: updating") or l.startswith("pre-flight") for l in log), log)
+
+    def test_apply_dismissed_without_apt_names_no_apt(self):
+        _, log = self.apply({"install-flatpak": 126}, apt=False, gated=True)
+        self.assertIn("❌ finished with failures: Flathub, ⑤ yt-dlp/Deno (skipped)", log)
 
     def test_apply_failed_apt_still_offers_the_tools(self):
         prompts, _ = self.apply({"upgrade-all": 100})

@@ -7,7 +7,7 @@ data/keys, through the build machine's gpgv.
 
     python3 -m unittest discover -s tests
 """
-import base64, hashlib, importlib.machinery, importlib.util, io, json, os, subprocess, tempfile, unittest, urllib.error, zipfile
+import base64, fcntl, hashlib, importlib.machinery, importlib.util, io, json, os, subprocess, tempfile, unittest, urllib.error, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
@@ -16,7 +16,7 @@ spec = importlib.util.spec_from_loader("helper_tools", loader)
 H = importlib.util.module_from_spec(spec)
 loader.exec_module(H)
 
-KEYRING = os.path.join(ROOT, "data", "keys", "yt-dlp.gpg")
+KEYRING = os.path.join(ROOT, "data", "keys", "yt-dlp.pgp")
 FPR = "AC0CBBE6848D6A873464AF4E57CF65933B5A7581"
 FIX = os.path.join(HERE, "fixtures", "yt-dlp-2026.12.18.232715.SHA2-256SUMS")
 TAG = "2026.12.18.232715"
@@ -36,8 +36,8 @@ class Tools(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         t = self.tmp.name
-        self.saved = {k: getattr(H, k) for k in ("TOOLS_JSON", "TOOLS_STATE", "STAGE", "BACKUPS", "PYTHON",
-                                                 "https_get", "latest_tag", "self_test", "sig_ok", "say")}
+        self.saved = {k: getattr(H, k) for k in ("TOOLS_JSON", "TOOLS_STATE", "STAGE", "BACKUPS", "PYTHON", "DEADLINE",
+                                                 "https_get", "latest_tag", "self_test", "sig_ok", "say", "_opener")}
         self.said = []
         H.say = lambda text, err=False: self.said.append(text)
         H.TOOLS_STATE, H.STAGE, H.BACKUPS = (os.path.join(t, d) for d in ("state", "stage", "backups"))
@@ -51,7 +51,7 @@ class Tools(unittest.TestCase):
         H.TOOLS_JSON = os.path.join(t, "tools.json")
         self.write_tools()
         self.web, self.fetched = {}, []
-        def get(url, limit, timeout=60):
+        def get(url, limit):
             self.fetched.append(url)
             if url not in self.web: raise urllib.error.URLError("not in the test table")
             if len(self.web[url]) > limit: raise H.ToolError("too large")
@@ -81,7 +81,8 @@ class Tools(unittest.TestCase):
 
     # ── tools.json ───────────────────────────────────────────────────────
     def test_shipped_tools_json_is_valid(self):
-        t = H.load_tools(os.path.join(ROOT, "data", "tools.json"))
+        H.TOOLS_JSON = os.path.join(ROOT, "data", "tools.json")
+        t = H.load_tools()
         self.assertEqual(t["yt-dlp"]["fingerprint"], FPR)
         self.assertEqual(t["yt-dlp"]["dest"], "/usr/local/bin/yt-dlp")
         self.assertEqual(t["deno"]["dest"], "/usr/local/bin/deno")
@@ -89,17 +90,17 @@ class Tools(unittest.TestCase):
     def test_tools_json_rejects_bad_values(self):
         cases = [("yt-dlp", "fingerprint", "57CF65933B5A7581"), ("yt-dlp", "repo", "../x"),
                  ("yt-dlp", "dest", "usr/local/bin/yt-dlp"), ("yt-dlp", "dest", "/usr/local/bin/../bin/yt-dlp"),
-                 ("yt-dlp", "asset", "yt-dlp/../x"), ("deno", "version", "latest")]
+                 ("yt-dlp", "asset", "yt-dlp/../x"), ("yt-dlp", "min_tag", "latest"), ("deno", "version", "latest")]
         for tool, key, value in cases:
             with self.subTest(key=key, value=value):
                 self.setUp_tools()
                 self.tools[tool][key] = value; self.write_tools()
-                with self.assertRaises(H.ToolError): H.load_tools(H.TOOLS_JSON)
+                with self.assertRaises(H.ToolError): H.load_tools()
         for key, value in (("url", "http://github.com/x.zip"), ("zip_sha256", "abc"), ("sha256", "Z" * 64), ("size", 0)):
             with self.subTest(key=key):
                 self.setUp_tools()
                 self.tools["deno"]["builds"]["aarch64"][key] = value; self.write_tools()
-                with self.assertRaises(H.ToolError): H.load_tools(H.TOOLS_JSON)
+                with self.assertRaises(H.ToolError): H.load_tools()
 
     def setUp_tools(self):
         with open(os.path.join(ROOT, "data", "tools.json")) as fh: self.tools = json.load(fh)
@@ -127,9 +128,30 @@ class Tools(unittest.TestCase):
         with self.assertRaises(H.ToolError): H.sums_entry(b"xyz  yt-dlp\n", "yt-dlp")
 
     def test_https_only(self):
-        with self.assertRaises(H.ToolError): self.saved["https_get"]("http://github.com/x", 10)
-        with self.assertRaises(H.ToolError):
+        H._opener = lambda *a: self.fail("an http URL must be refused before any connection")
+        with self.assertRaisesRegex(H.ToolError, "not an https URL"): self.saved["https_get"]("http://github.com/x", 10)
+        with self.assertRaisesRegex(H.ToolError, "refusing a redirect"):
             H._HttpsRedirects().redirect_request(None, None, 302, "Found", {}, "http://example.com/x")
+
+    def fake_web(self, chunks):
+        """_opener for the real https_get: the response yields these chunks."""
+        class R:
+            def __init__(s): s.parts = list(chunks)
+            def __enter__(s): return s
+            def __exit__(s, *a): return False
+            def read(s, n): return s.parts.pop(0)[:n] if s.parts else b""
+        H._opener = lambda *a: type("O", (), {"open": lambda s, req, timeout=None: R()})()
+
+    def test_download_size_cap(self):
+        self.fake_web([b"x" * 6, b"y" * 6])
+        self.assertEqual(self.saved["https_get"]("https://a.example/f", 12), b"x" * 6 + b"y" * 6)
+        self.fake_web([b"x" * 6, b"y" * 6, b"z"])
+        with self.assertRaisesRegex(H.ToolError, "larger than 12 bytes"): self.saved["https_get"]("https://a.example/f", 12)
+
+    def test_download_deadline(self):
+        H.DEADLINE = -1                          # every chunk arrives "too late"
+        self.fake_web([b"slow", b"slower"])
+        with self.assertRaisesRegex(H.ToolError, "not complete after"): self.saved["https_get"]("https://a.example/f", 100)
 
     def test_latest_tag_reads_the_redirect(self):
         real = self.saved["latest_tag"]
@@ -146,7 +168,12 @@ class Tools(unittest.TestCase):
                         f"https://github.com/{REPO}/releases/tag/latest", ""):
                 with self.subTest(loc=loc):
                     H.urllib.request.build_opener = lambda *a, loc=loc: opener(loc)
-                    with self.assertRaises(H.ToolError): real(REPO)
+                    with self.assertRaisesRegex(H.ToolError, "no release tag"): real(REPO)
+            good = f"https://github.com/{REPO}/releases/tag/{TAG}"
+            H.urllib.request.build_opener = lambda *a: opener(good, code=200)      # only a redirect code counts
+            with self.assertRaisesRegex(H.ToolError, "no release tag"): real(REPO)
+            H.urllib.request.build_opener = lambda *a: type("O", (), {"open": lambda s, req, timeout=None: None})()
+            with self.assertRaisesRegex(H.ToolError, "expected a redirect"): real(REPO)
         finally:
             H.urllib.request.build_opener = orig
 
@@ -154,7 +181,7 @@ class Tools(unittest.TestCase):
     def test_yt_dlp_installs_and_records(self):
         self.old_yt()
         body = self.nightly(script(f"echo {TAG}"))
-        self.assertEqual(H.cmd_install_yt_dlp([]), 0)
+        self.assertEqual(H.cmd_install_tools(["yt-dlp"]), 0)
         self.assertEqual(read(self.yt_dest), body)
         self.assertEqual(os.stat(self.yt_dest).st_mode & 0o7777, 0o755)
         self.assertEqual(H.read_state("yt-dlp"), {"sha256": hashlib.sha256(body).hexdigest(), "version": TAG})
@@ -164,7 +191,7 @@ class Tools(unittest.TestCase):
     def test_yt_dlp_current_downloads_nothing_more(self):
         body = self.nightly(script(f"echo {TAG}"))
         with open(self.yt_dest, "wb") as fh: fh.write(body)
-        self.assertEqual(H.cmd_install_yt_dlp([]), 0)
+        self.assertEqual(H.cmd_install_tools(["yt-dlp"]), 0)
         self.assertNotIn(BASE + "yt-dlp", self.fetched)
         self.assertEqual(H.read_state("yt-dlp")["version"], TAG)
 
@@ -183,41 +210,83 @@ class Tools(unittest.TestCase):
     def test_yt_dlp_bad_signature_changes_nothing(self):
         self.old_yt(); self.nightly(script(f"echo {TAG}"))
         H.sig_ok = lambda *a: False
-        self.refused(lambda: H.cmd_install_yt_dlp([]), "no good signature")
+        self.refused(lambda: H.cmd_install_tools(["yt-dlp"]), "no good signature")
         self.assertNotIn(BASE + "yt-dlp", self.fetched)
         self.assert_yt_unchanged()
 
     def test_yt_dlp_tampered_download_changes_nothing(self):
         self.old_yt(); self.nightly(script(f"echo {TAG}"))
         self.web[BASE + "yt-dlp"] = script(f"echo {TAG}; echo evil")
-        self.refused(lambda: H.cmd_install_yt_dlp([]), "does not match its signed checksum")
+        self.refused(lambda: H.cmd_install_tools(["yt-dlp"]), "does not match its signed checksum")
         self.assert_yt_unchanged()
 
     def test_yt_dlp_that_does_not_run_changes_nothing(self):
         self.old_yt(); self.nightly(script("exit 3"))
-        self.refused(lambda: H.cmd_install_yt_dlp([]), "exit status 3")
+        self.refused(lambda: H.cmd_install_tools(["yt-dlp"]), "exit status 3")
         self.assert_yt_unchanged()
 
     def test_yt_dlp_with_the_wrong_version_changes_nothing(self):
         self.old_yt(); self.nightly(script("echo 2020.01.01"))
-        self.refused(lambda: H.cmd_install_yt_dlp([]), "expected " + TAG)
+        self.refused(lambda: H.cmd_install_tools(["yt-dlp"]), "expected " + TAG)
         self.assert_yt_unchanged()
 
     def test_yt_dlp_offline_changes_nothing(self):
         self.old_yt()
         H.latest_tag = lambda repo: (_ for _ in ()).throw(urllib.error.URLError("offline"))
-        self.refused(lambda: H.cmd_install_yt_dlp([]), "offline")
+        self.refused(lambda: H.cmd_install_tools(["yt-dlp"]), "offline")
         self.assert_yt_unchanged()
 
     def test_yt_dlp_backs_up_a_file_it_did_not_install(self):
         with open(self.yt_dest, "wb") as fh: fh.write(b"someone else's")
         self.nightly(script(f"echo {TAG}"))
-        self.assertEqual(H.cmd_install_yt_dlp([]), 0)
+        self.assertEqual(H.cmd_install_tools(["yt-dlp"]), 0)
         (b,) = os.listdir(H.BACKUPS)
         self.assertEqual(read(os.path.join(H.BACKUPS, b, "yt-dlp")), b"someone else's")
 
-    def test_yt_dlp_takes_no_arguments(self):
-        with self.assertRaises(SystemExit): H.cmd_install_yt_dlp(["--update-to", "x"])
+    def test_install_tools_takes_only_tool_names(self):
+        for args in ([], ["--update-to", "x"], ["yt-dlp", "yt-dlp"], ["yt-dlp", "ffmpeg"]):
+            with self.subTest(args=args), self.assertRaises(SystemExit): H.cmd_install_tools(args)
+
+    def test_yt_dlp_never_goes_back(self):
+        newer = "2026.12.25.000000"
+        with open(self.yt_dest, "wb") as fh: fh.write(b"old")
+        H.write_state("yt-dlp", hashlib.sha256(b"old").hexdigest(), newer)    # ours, and newer than GitHub's latest
+        self.nightly(script(f"echo {TAG}"))
+        self.refused(lambda: H.cmd_install_tools(["yt-dlp"]), f"older than {newer}: not going back")
+        self.assertEqual(read(self.yt_dest), b"old")
+        self.assertNotIn(BASE + "yt-dlp", self.fetched)
+
+    def test_yt_dlp_min_tag_is_a_floor(self):
+        self.tools["yt-dlp"]["min_tag"] = "2027.01.01"; self.write_tools()     # nothing installed, no record
+        self.nightly(script(f"echo {TAG}"))
+        self.refused(lambda: H.cmd_install_tools(["yt-dlp"]), "older than 2027.01.01")
+        self.assertFalse(os.path.exists(self.yt_dest))
+
+    def test_one_install_at_a_time(self):
+        self.old_yt(); self.nightly(script(f"echo {TAG}"))
+        os.makedirs(H.TOOLS_STATE, exist_ok=True)
+        with open(os.path.join(H.TOOLS_STATE, ".lock"), "w") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            self.refused(lambda: H.cmd_install_tools(["yt-dlp"]), "another tool install is still running")
+        self.assert_yt_unchanged()
+
+    def test_leftover_staging_is_cleaned(self):
+        os.makedirs(os.path.join(H.STAGE, "tools", "tmpold"))
+        with open(os.path.join(H.STAGE, "tools", "tmpold", "deno"), "wb") as fh: fh.write(b"x" * 1000)
+        self.old_yt(); self.nightly(script(f"echo {TAG}"))
+        self.assertEqual(H.cmd_install_tools(["yt-dlp"]), 0)
+        self.assertEqual(os.listdir(os.path.join(H.STAGE, "tools")), [])
+
+    @unittest.skipUnless(os.geteuid() == 0, "the run as nobody needs root")
+    def test_self_test_as_nobody(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.chmod(d, 0o755)
+            ok, bad = os.path.join(d, "ok"), os.path.join(d, "bad")
+            for p, body in ((ok, script("id -un")), (bad, script("exit 4"))):
+                with open(p, "wb") as fh: fh.write(body)
+                os.chmod(p, 0o755)
+            self.assertEqual(self.saved["self_test"]([ok]).strip(), "nobody")
+            with self.assertRaisesRegex(H.ToolError, "exit 4"): self.saved["self_test"]([bad])
 
     # ── install-deno ─────────────────────────────────────────────────────
     def deno_build(self, body, version="2.9.9", member="deno"):
@@ -235,7 +304,7 @@ class Tools(unittest.TestCase):
     def test_deno_installs_the_pin(self):
         body = script('echo "deno 2.9.9 (stable, release, test)"')
         self.deno_build(body)
-        self.assertEqual(H.cmd_install_deno([]), 0)
+        self.assertEqual(H.cmd_install_tools(["deno"]), 0)
         self.assertEqual(read(self.deno_dest), body)
         self.assertEqual(H.read_state("deno")["version"], "2.9.9")
 
@@ -243,7 +312,7 @@ class Tools(unittest.TestCase):
         body = script('echo "deno 2.9.9"')
         url = self.deno_build(body)
         with open(self.deno_dest, "wb") as fh: fh.write(body)
-        self.assertEqual(H.cmd_install_deno([]), 0)
+        self.assertEqual(H.cmd_install_tools(["deno"]), 0)
         self.assertNotIn(url, self.fetched)
 
     def test_deno_refusals_change_nothing(self):
@@ -264,11 +333,11 @@ class Tools(unittest.TestCase):
             with self.subTest(name):
                 with open(self.deno_dest, "wb") as fh: fh.write(b"old deno")
                 fn(self.deno_build(good))
-                self.refused(lambda: H.cmd_install_deno([]), why)
+                self.refused(lambda: H.cmd_install_tools(["deno"]), why)
                 self.assertEqual(read(self.deno_dest), b"old deno")
         with open(self.deno_dest, "wb") as fh: fh.write(b"old deno")
         self.deno_build(script('echo "deno 2.9.8 (stable)"'))
-        self.refused(lambda: H.cmd_install_deno([]), "expected 2.9.9")   # pinned bytes, another version inside
+        self.refused(lambda: H.cmd_install_tools(["deno"]), "expected 2.9.9")   # pinned bytes, another version inside
         self.assertEqual(read(self.deno_dest), b"old deno")
 
 

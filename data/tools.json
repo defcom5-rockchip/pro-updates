@@ -1,15 +1,14 @@
 {
   "yt-dlp": {
-    "about": "yt-dlp, the nightly build. Signed by the yt-dlp project; the key below is pinned. Checked and offered each time the window opens.",
     "repo": "yt-dlp/yt-dlp-nightly-builds",
     "asset": "yt-dlp",
     "sums": "SHA2-256SUMS",
-    "keyring": "/usr/share/pro-updates/keys/yt-dlp.gpg",
+    "keyring": "/usr/share/pro-updates/keys/yt-dlp.pgp",
     "fingerprint": "AC0CBBE6848D6A873464AF4E57CF65933B5A7581",
-    "dest": "/usr/local/bin/yt-dlp"
+    "dest": "/usr/local/bin/yt-dlp",
+    "min_tag": "2026.12.18.232715"
   },
   "deno": {
-    "about": "Deno, the JavaScript runtime yt-dlp uses for YouTube. One release, pinned here by its checksums (verified against the release's GitHub attestation when it was pinned); a new pin comes with a new Pro Updates.",
     "version": "2.9.9",
     "dest": "/usr/local/bin/deno",
     "builds": {

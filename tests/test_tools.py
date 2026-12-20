@@ -7,7 +7,7 @@ data/keys, through the build machine's gpgv.
 
     python3 -m unittest discover -s tests
 """
-import base64, fcntl, hashlib, urllib.request, importlib.machinery, importlib.util, io, json, os, subprocess, tempfile, unittest, urllib.error, zipfile
+import base64, fcntl, hashlib, importlib.machinery, importlib.util, io, json, os, subprocess, tempfile, threading, unittest, urllib.error, urllib.request, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
@@ -141,7 +141,10 @@ class Tools(unittest.TestCase):
             def __enter__(s): return s
             def __exit__(s, *a): return False
             def read1(s, n): return s.parts.pop(0)[:n] if s.parts else b""
-        H._opener = lambda *a: type("O", (), {"open": lambda s, req, timeout=None: R()})()
+        def open_(o, req, timeout=None):
+            self.assertEqual(timeout, 30)                         # every socket read is bounded
+            return R()
+        H._opener = lambda *a: type("O", (), {"open": open_})()
 
     def test_download_size_cap(self):
         self.fake_web([b"x" * 6, b"y" * 6])
@@ -159,6 +162,7 @@ class Tools(unittest.TestCase):
         def opener(loc, code=302):
             class O:
                 def open(self, req, timeout=None):
+                    assert timeout == 30, timeout
                     raise urllib.error.HTTPError(req.full_url, code, "Found", {"Location": loc}, None)
             return O()
         orig = H.urllib.request.build_opener
@@ -375,10 +379,33 @@ class Tools(unittest.TestCase):
 
     def test_self_test_timeout_and_failure(self):
         err, _, killed = self.spy_run("timeout")
-        self.assertIsInstance(err, H.ToolError); self.assertIn("no answer within 120 s", str(err))
+        self.assertIsInstance(err, H.ToolError); self.assertIn("did not finish within 120 s", str(err))
         self.assertEqual(killed, [(4242, H.signal.SIGKILL)])
         err, _, _ = self.spy_run("ok", rc=4)
         self.assertIsInstance(err, H.ToolError); self.assertIn("exit 4", str(err)); self.assertIn("boom", str(err))
+
+    def test_lock_is_created_root_only(self):
+        made = []
+        real = H.os.open
+        def spy(path, flags, mode=0o777, **kw):
+            if str(path).endswith(".lock"): made.append((flags & os.O_NOFOLLOW, mode))
+            return real(path, flags, mode, **kw)
+        H.os.open = spy
+        try:
+            self.old_yt(); self.nightly(script(f"echo {TAG}"))
+            self.assertEqual(H.cmd_install_tools(["yt-dlp"]), 0)
+        finally:
+            H.os.open = real
+        self.assertEqual(made, [(os.O_NOFOLLOW, 0o600)])
+
+    def test_hashing_never_hangs_on_a_fifo_or_device(self):
+        fifo, dev = os.path.join(self.tmp.name, "fifo"), os.path.join(self.tmp.name, "zero")
+        os.mkfifo(fifo); os.symlink("/dev/zero", dev)
+        got = {}
+        t = threading.Thread(target=lambda: got.update((p, H.file_sha256(p)) for p in (fifo, dev)), daemon=True)
+        t.start(); t.join(5)
+        self.assertFalse(t.is_alive(), "file_sha256 blocked")
+        self.assertEqual(got, {fifo: "", dev: ""})
 
     def test_lock_is_root_only(self):
         os.makedirs(H.TOOLS_STATE, exist_ok=True)
@@ -443,7 +470,7 @@ class Tools(unittest.TestCase):
 
     def test_web_page_instead_of_checksums(self):
         self.old_yt(); self.nightly(script(f"echo {TAG}"))
-        self.web[BASE + "SHA2-256SUMS"] = b"<!DOCTYPE html><html>rate limited</html>"
+        self.web[BASE + "SHA2-256SUMS"] = b"\n\n  <!DOCTYPE html><html>rate limited</html>"   # GitHub's pages start with blank lines
         self.refused(lambda: H.cmd_install_tools(["yt-dlp"]), "web page")
         self.assert_yt_unchanged()
 

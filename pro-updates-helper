@@ -69,7 +69,8 @@ LAST = []                                         # output lines of the last run
 TOOLS_JSON = "/usr/share/pro-updates/tools.json"  # what to install, from where, and the pins
 TOOLS_STATE = os.path.join(STATE, "tools")        # <tool>.json: what Pro Updates installed last
 TOOLS = ("deno", "yt-dlp")                        # install order of install-tools (any order works)
-DEADLINE = 600                                    # seconds for one whole download
+DEADLINE = 600                                    # seconds for the body of one download
+TEST_RUN = 120                                    # seconds for the test run as nobody
 GPGV = "/usr/bin/gpgv"
 PYTHON = "/usr/bin/python3"
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -437,9 +438,9 @@ def _opener(redirects):
 
 
 def https_get(url, limit):
-    """The body of an https URL (redirects stay on https): at most limit bytes, all of it
-    within DEADLINE seconds; one read that brings nothing may add up to 30 s. At 600 s,
-    Deno's 41 MB download needs about 70 KB/s."""
+    """The body of an https URL (redirects stay on https): at most limit bytes, the body
+    within DEADLINE seconds (Deno's 41 MB then needs about 70 KB/s). Connecting, headers and
+    redirects, and any single read, are bounded by the 30 s socket timeout only."""
     if not url.startswith("https://"): raise ToolError(f"not an https URL: {url}")
     end, data = time.monotonic() + DEADLINE, bytearray()
     with _opener(_HttpsRedirects).open(urllib.request.Request(url, headers=UA), timeout=30) as r:
@@ -491,8 +492,11 @@ def sums_entry(sums, name):
 
 
 def file_sha256(path):
+    """sha256 of the regular file at path (symlinks followed); "" for anything else. Opened
+    non-blocking, so a FIFO or a device there cannot hang the check."""
     try:
-        with open(path, "rb") as fh: return hashlib.file_digest(fh, "sha256").hexdigest()
+        with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as fh:
+            return hashlib.file_digest(fh, "sha256").hexdigest() if stat.S_ISREG(os.fstat(fh.fileno()).st_mode) else ""
     except OSError:
         return ""
 
@@ -539,8 +543,9 @@ def nightly(y):
 
 
 def self_test(argv):
-    """Run a staged tool once as nobody: no stdin, no terminal (its own session), an empty
-    environment, 120 s at most; afterwards its process group is killed. Its stdout.
+    """Run a staged tool once as nobody: no stdin, no terminal (its own session), only PATH,
+    HOME and LC_ALL set, TEST_RUN seconds at most; afterwards its process group is killed.
+    Its stdout.
     Trade-offs: it has the network, it shares the nobody account with other services, and
     a child that leaves the process group outlives it. The file has already passed its
     signature or pin check; this run only proves that it starts and names its version."""
@@ -549,9 +554,9 @@ def self_test(argv):
                           user="nobody", group="nogroup", extra_groups=[],
                           env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/nonexistent", "LC_ALL": "C.UTF-8"}) as p:
         try:
-            out, err = p.communicate(timeout=120)
+            out, err = p.communicate(timeout=TEST_RUN)
         except subprocess.TimeoutExpired:
-            raise ToolError("the new file gave no answer within 120 s") from None
+            raise ToolError(f"the new file did not finish within {TEST_RUN} s (or left a process holding its output)") from None
         finally:
             with contextlib.suppress(ProcessLookupError): os.killpg(p.pid, signal.SIGKILL)
     if p.returncode: raise ToolError(f"the new file does not run (exit {p.returncode}): {(err or out).strip()[-300:]}")

@@ -19,8 +19,8 @@ pro-updates (2.0.0) resolute; urgency=medium
     did not install is backed up first. What it installed is recorded in
     /var/lib/pro-updates/tools/. The window never runs a file it finds there.
   * A lock only root can open keeps tool installs one at a time; downloads
-    have a deadline; a refusal names the tool; a dismissed apt password
-    stops the tool install too.
+    have a deadline; a refusal names the tool; a dismissed password dialog
+    skips every later step that needs one.
   * Removing Pro Updates leaves yt-dlp and Deno in /usr/local/bin.
   * Depends on gpgv, ca-certificates and python3 (>= 3.11).
 

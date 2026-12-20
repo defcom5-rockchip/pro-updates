@@ -163,13 +163,13 @@ class Window(unittest.TestCase):
         self.check("deno", None, "no build is pinned")
 
     def test_slow_github_still_shows_deno(self):
-        def slow(repo): time.sleep(1.5); return TAG
+        def slow(repo): time.sleep(1.5); raise urllib.error.URLError("late")   # the thread must not go on to the network
         H.latest_tag = slow; W.TOOLS_WAIT = 0.2
         try:
             rows = self.rows()
         finally:
             W.TOOLS_WAIT = self.saved_wait
-        self.assertIsNone(rows["yt-dlp"]["offer"]); self.assertIn("did not answer within 0.2 s", rows["yt-dlp"]["text"])
+        self.assertIsNone(rows["yt-dlp"]["offer"]); self.assertIn("no answer within 0.2 s", rows["yt-dlp"]["text"])
         self.assertIn("deno", rows)
 
     def test_run_reports_files_that_cannot_start(self):
@@ -188,6 +188,54 @@ class Window(unittest.TestCase):
         finally:
             W.HELPER, sys.dont_write_bytecode = saved
         self.assertEqual(os.listdir(d), ["pro-updates-helper"])
+
+    def test_scan_has_a_backstop(self):
+        saved = (W.tools_scan, W.TOOLS_WAIT)
+        W.tools_scan, W.TOOLS_WAIT = (lambda: time.sleep(3) or {"error": None, "rows": []}), -29.8   # waits 0.2 s
+        try:
+            got = W.tools_scan_started()()
+        finally:
+            W.tools_scan, W.TOOLS_WAIT = saved
+        self.assertEqual(got["rows"], []); self.assertIn("did not finish", got["error"])
+
+    # ── Apply: a dismissed password dialog stops the later password steps ──
+    def apply(self, rcs, apt=True, tools=True, gated=False):
+        class CB:
+            def __init__(cb, **kw): cb.__dict__.update(kw)
+            def get_active(cb): return True
+        app = object.__new__(W.App)
+        log, prompts = [], []
+        app.logln, app._job, app._flathub_ok = log.append, (lambda fn: fn()), (lambda: True)
+        def stream(cmd):
+            if cmd[:1] == ["pkexec"]: prompts.append(cmd[2])
+            return rcs.get(cmd[2] if cmd[:1] == ["pkexec"] else cmd[0], 0)
+        app.stream = stream
+        app.checks = {"gated": [CB(appid="org.videolan.VLC")] if gated else [], "flatpak": [],
+                      "apt": [CB(pkgname="bash")] if apt else [], "tools": [CB(tool="deno"), CB(tool="yt-dlp")] if tools else []}
+        saved = (W.split_by_transport, W.have, W.run)
+        W.split_by_transport, W.have = (lambda p: (p, {}, {})), (lambda c: c != "flatpak")
+        W.run = lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        try:
+            app.on_apply()
+        finally:
+            W.split_by_transport, W.have, W.run = saved
+        return prompts, log
+
+    def test_apply_dismissed_apt_password_skips_the_tools(self):
+        prompts, log = self.apply({"upgrade-all": 126})
+        self.assertEqual(prompts, ["upgrade-all"]); self.assertTrue(any("⑤ yt-dlp/Deno skipped" in l for l in log), log)
+
+    def test_apply_dismissed_flatpak_password_skips_the_rest(self):
+        prompts, _ = self.apply({"install-flatpak": 126}, gated=True)
+        self.assertEqual(prompts, ["install-flatpak"])
+
+    def test_apply_failed_apt_still_offers_the_tools(self):
+        prompts, _ = self.apply({"upgrade-all": 100})
+        self.assertEqual(prompts, ["upgrade-all", "install-tools"])
+
+    def test_apply_tools_failure_is_named_once(self):
+        prompts, log = self.apply({"install-tools": 1}, apt=False)
+        self.assertEqual(prompts, ["install-tools"]); self.assertIn("❌ finished with failures: ⑤ yt-dlp/Deno", log)
 
     # ── the scan as a whole ──────────────────────────────────────────────
     def test_scan_never_raises(self):

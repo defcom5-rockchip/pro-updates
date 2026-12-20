@@ -39,6 +39,25 @@ from. A distribution that ships a vendor pin file (Pi-Desktop does) also gets a
 (download over https, checked against a sha256 when `build.json` gives one; build as a
 systemd user unit; install). Hidden when there are none.
 
+**⑤ yt-dlp and Deno** — two programs that live outside apt, in `/usr/local/bin`:
+
+- **yt-dlp, the nightly build.** YouTube changes break older yt-dlp releases every few
+  weeks, so each time the window opens it looks up the newest nightly
+  (`yt-dlp/yt-dlp-nightly-builds`), checks that the release's `SHA2-256SUMS` carries a good
+  signature from the yt-dlp signing key pinned in this package (`gpgv`, fingerprint
+  `AC0C BBE6 848D 6A87 3464 AF4E 57CF 6593 3B5A 7581`), and offers the update, ticked, when
+  the file there is one Pro Updates installed. A yt-dlp that something else put there is
+  offered unticked and backed up before it is replaced. `yt-dlp -U` is never used.
+- **Deno**, the JavaScript runtime yt-dlp needs for YouTube, **pinned**: one release, by the
+  checksums of its download and of the program in it (`data/tools.json`), checked against
+  the release's GitHub attestation when the pin was made. The window installs or repairs
+  exactly that file; a newer Deno comes with a newer Pro Updates.
+
+Each install downloads over https only, checks the signature or the pins, runs the new
+file once as `nobody` (it must report the version it was downloaded as), and only then
+moves it over the old one in one step. On any failure the old file stays as it was. What
+Pro Updates installed is recorded in `/var/lib/pro-updates/tools/`.
+
 One **Apply Selected** button runs whatever is ticked.
 
 ## Install
@@ -50,7 +69,7 @@ bash install-pro-updates.sh          # builds the .deb (needs dpkg-dev, debhelpe
 ```
 
 Or build it yourself with `dpkg-buildpackage -b -us -uc` and `sudo apt install
-../pro-updates_1.5.0_all.deb`. `sudo apt remove pro-updates` takes it away again. The
+../pro-updates_2.0.0_all.deb`. `sudo apt remove pro-updates` takes it away again. The
 installer also removes a 1.x install from `/usr/local`, which would otherwise shadow it.
 
 Audit first, change nothing:
@@ -65,7 +84,8 @@ pro-updates --check
   started with `pkexec` under its own polkit action (`io.github.defcom5-rockchip.pro-updates.helper`),
   which asks for your password each time (nothing is remembered). It accepts a fixed set of
   commands (refresh, upgrade, install a local .deb, hold/unhold, install flatpak, switch named
-  hosts to https, restore the vendor pin file), accepts only package names that are exactly
+  hosts to https, restore the vendor pin file, install yt-dlp or Deno as described above;
+  neither takes arguments), accepts only package names that are exactly
   one installed package (apt would otherwise expand them as patterns), checks host names and
   paths, installs a root-owned copy of a local .deb, and never runs a shell. apt's output also
   goes to `/var/log/pro-updates.log`, and apt finishes even if the window is closed. The
@@ -90,7 +110,8 @@ pro-updates --check
 ## Network
 
 Nothing runs in the background: no timer, no autostart. When you open it, it makes DNS
-lookups of the update hosts it lists and asks your Flatpak remotes (if any) for updates.
+lookups of the update hosts it lists, asks your Flatpak remotes (if any) for updates, and
+fetches the newest yt-dlp nightly's tag, checksum list and signature from `github.com`.
 Applying contacts your apt sources; Flathub only after you agree; the Builds section
 contacts `api.github.com` and the download URL only when a `build.json` asks for it.
 
@@ -114,14 +135,14 @@ leak is which packages and versions you fetch.
 
 ## Requirements
 
-Debian/Ubuntu with `apt`, `python3-gi` + `gir1.2-gtk-3.0`, `python3-apt` and `pkexec`
-(the package depends on them). `flatpak` for the Flatpak sections (installed on first use
+Debian/Ubuntu with `apt`, `python3-gi` + `gir1.2-gtk-3.0`, `python3-apt`, `pkexec` and
+`gpgv` (the package depends on them). `flatpak` for the Flatpak sections (installed on first use
 if you agree), and the Ubuntu Pro client for section ①.
 
 ## Tests
 
 ```sh
-python3 -m unittest discover -s tests     # the root helper, without root
+python3 -m unittest discover -s tests     # the root helper, without root or network
 ```
 
 ## Related

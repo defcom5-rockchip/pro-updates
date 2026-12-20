@@ -16,6 +16,9 @@ Sections:
   ③  Regular apt    — the normal apt upgrade; held packages are never upgraded
   ④  Builds         — packages this desktop builds from source (one build.json
                       per project); hidden when there are none
+  ⑤  yt-dlp + Deno  — the yt-dlp nightly (signed by the yt-dlp project, key
+                      pinned) and the Deno release pinned in tools.json, in
+                      /usr/local/bin; checked each time the window opens
 
 Root work goes through one helper (/usr/libexec/pro-updates/pro-updates-helper)
 started with pkexec: fixed commands, checked arguments, no shell. apt never
@@ -36,7 +39,7 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, GLib, Gdk
 import configparser, glob, json, os, re, shutil, socket, subprocess, threading, time, traceback
 
-__version__ = "1.5.0"
+__version__ = "2.0.0"
 
 def human(n):
     n = float(n or 0)
@@ -554,6 +557,7 @@ def gather():
                 d["flatpak"].append({"ref": ref, "scope": scope, "kind": kind,
                                      "appid": appid, "arch": arch, "branch": branch})
     d["builds"] = build_rows()
+    d["tools"] = tools_scan()
     d["vendors"] = [(p, *candidate_origin(p)) for p in VENDOR_APPS if is_installed(p)]
     # "vendors only" is a policy, and a system declares it by shipping the vendor pin
     # file. Elsewhere (stock Ubuntu: Firefox is a snap) only Armbian's mirror copies count.
@@ -568,6 +572,63 @@ def gather():
     d["plaintext"] = plaintext(hosts)
     d["insecure"] = blocked(hosts)
     return d
+
+# ── ⑤ yt-dlp and Deno ────────────────────────────────────────────────────────
+def helper_code():
+    """The root helper's own tool code, loaded as a module: the window checks with exactly
+    the code that installs (here as the user; nothing in it needs root until install-*)."""
+    import importlib.machinery, importlib.util
+    loader = importlib.machinery.SourceFileLoader("pro_updates_helper", HELPER)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(mod)
+    return mod
+
+def tool_version(path):
+    r = run([path, "--version"], timeout=30)
+    return (r.stdout.strip().splitlines() or ["?"])[0][:60] if r.returncode == 0 else "?"
+
+def tools_scan():
+    """One row per tool: what is in /usr/local/bin, and what Pro Updates would install.
+    {"tool", "text", "offer": None | "ticked" | "unticked"}. Never raises."""
+    try:
+        H = helper_code(); t = H.load_tools()
+    except Exception as e:
+        return {"error": f"{type(e).__name__}: {e}", "rows": []}
+    rows = []
+    y = t["yt-dlp"]; cur = H.file_sha256(y["dest"]); st = H.read_state("yt-dlp")
+    ours = bool(cur) and st.get("sha256") == cur
+    have_v = (st.get("version") if ours else tool_version(y["dest"])) if cur else ""
+    try:
+        tag, want = H.nightly(y)
+        if not cur:
+            rows.append({"tool": "yt-dlp", "offer": "unticked", "text": f"Install the yt-dlp nightly {tag} as {y['dest']}"})
+        elif cur == want:
+            rows.append({"tool": "yt-dlp", "offer": None, "text": f"✓ yt-dlp {tag}, the newest nightly"})
+        elif ours:
+            rows.append({"tool": "yt-dlp", "offer": "ticked", "text": f"yt-dlp nightly {have_v} → {tag}"})
+        else:
+            rows.append({"tool": "yt-dlp", "offer": "unticked",
+                         "text": f"Replace {y['dest']} ({have_v}, not installed by Pro Updates) with the nightly {tag}"})
+    except Exception as e:
+        rows.append({"tool": "yt-dlp", "offer": None,
+                     "text": f"⚠ yt-dlp {have_v or 'not installed'}: couldn't check the nightly (offline?) — {type(e).__name__}: {e}"[:220]})
+    d = t["deno"]; arch = os.uname().machine; pin = d["builds"].get(arch)
+    cur = H.file_sha256(d["dest"]); st = H.read_state("deno")
+    ours = bool(cur) and st.get("sha256") == cur
+    have_v = (st.get("version") if ours else tool_version(d["dest"])) if cur else ""
+    if not pin:
+        rows.append({"tool": "deno", "offer": None, "text": f"Deno: no build is pinned for {arch}"})
+    elif cur == pin["sha256"]:
+        rows.append({"tool": "deno", "offer": None, "text": f"✓ Deno {d['version']}, the pinned build"})
+    elif not cur:
+        rows.append({"tool": "deno", "offer": "ticked" if st else "unticked",
+                     "text": f"Install Deno {d['version']} (pinned) as {d['dest']} — yt-dlp needs it for YouTube"})
+    elif ours:
+        rows.append({"tool": "deno", "offer": "ticked", "text": f"Deno {have_v} → {d['version']} (the new pin)"})
+    else:
+        rows.append({"tool": "deno", "offer": "unticked",
+                     "text": f"Replace {d['dest']} ({have_v}, not installed by Pro Updates) with the pinned Deno {d['version']}"})
+    return {"error": None, "rows": rows}
 
 def split_by_transport(pkgs):
     """(go_ahead, skipped, pulled) for an apt selection under the https-only policy.
@@ -654,7 +715,7 @@ class App(Gtk.Window):
         bb.pack_start(self.apply_btn, False, False, 0)
         outer.pack_start(bb, False, False, 0)
 
-        self.checks = {"gated": [], "flatpak": [], "apt": []}
+        self.checks = {"gated": [], "flatpak": [], "apt": [], "tools": []}
         self._forces, self._forced_by = {}, {}
         self.scan()
 
@@ -831,7 +892,8 @@ class App(Gtk.Window):
             self.apply_btn.set_sensitive(False); return
         n = (sum(1 for c in self.checks["gated"] if c.get_active())
              + sum(1 for c in self.checks["flatpak"] if c.get_active())
-             + sum(1 for c in self.checks["apt"] if c.get_active()))
+             + sum(1 for c in self.checks["apt"] if c.get_active())
+             + sum(1 for c in self.checks["tools"] if c.get_active()))
         self.apply_btn.set_sensitive(n > 0)
         self.apply_btn.set_label("Apply Selected" if n else "Nothing to apply")
 
@@ -953,7 +1015,7 @@ class App(Gtk.Window):
     def _scan_failed(self, tb):
         self._scanning = False
         for c in self.body.get_children(): self.body.remove(c)     # nothing stale may be applied
-        self.checks = {"gated": [], "flatpak": [], "apt": []}
+        self.checks = {"gated": [], "flatpak": [], "apt": [], "tools": []}
         self._offer_hold([])
         self.summary.set_text("Scan failed — see the output below; Refresh tries again")
         self.logln("💥 scan failed:")
@@ -967,7 +1029,7 @@ class App(Gtk.Window):
             self._populate(d)
         except Exception:
             for c in self.body.get_children(): self.body.remove(c)
-            self.checks = {"gated": [], "flatpak": [], "apt": []}
+            self.checks = {"gated": [], "flatpak": [], "apt": [], "tools": []}
             self.summary.set_text("Could not show the scan — see the output below; Refresh tries again")
             self._offer_hold([])
             self.logln("💥 could not show the scan:")
@@ -979,11 +1041,13 @@ class App(Gtk.Window):
     def _populate(self, d):
         self._scanning = False
         for c in self.body.get_children(): self.body.remove(c)
-        self.checks = {"gated": [], "flatpak": [], "apt": []}
+        self.checks = {"gated": [], "flatpak": [], "apt": [], "tools": []}
         n_gated = sum(len(g["pkgs"]) for g in d["gated"]) + len(d["libs"])
         gated_txt = (f"{n_gated} Pro-only (ESM)" if d["gated_status"] == "checked" else "Pro-only (ESM): not checked")
         apt_txt = "package lists not downloaded" if d["lists_empty"] else f"{len(d['apt'])} apt"
+        n_tools = sum(1 for r in (d.get("tools") or {}).get("rows", []) if r["offer"] == "ticked")
         self.summary.set_text(f"{apt_txt}  ·  {len(d['flatpak'])} flatpak  ·  {gated_txt}  ·  {len(d['held'])} held"
+                              + (f"  ·  {n_tools} tool" if n_tools else "")
                               + (f"  ·  ⛔ {len(d['vendors_bad'])} from the wrong source" if d.get("vendors_bad") else ""))
 
         s = self._section("Package sources — transport policy")
@@ -1190,6 +1254,20 @@ class App(Gtk.Window):
             s = self._section("④  Builds from source")
             self._builds_section(s, d["builds"])
 
+        s = self._section("⑤  yt-dlp and Deno (outside apt)")
+        tl = d.get("tools") or {"error": "not scanned", "rows": []}
+        if tl["error"]:
+            l = Gtk.Label(xalign=0); l.set_line_wrap(True)
+            l.set_markup("⚠ <i>" + GLib.markup_escape_text("couldn't read the tool list: " + tl["error"]) + "</i>")
+            s.pack_start(l, False, False, 0)
+        for r in tl["rows"]:
+            if r["offer"]:
+                cb = Gtk.CheckButton(label=r["text"]); cb.set_active(r["offer"] == "ticked"); cb.tool = r["tool"]
+                cb.connect("toggled", lambda *_: self._refresh_apply())
+                self.checks["tools"].append(cb); s.pack_start(cb, False, False, 0)
+            else:
+                l = Gtk.Label(label=r["text"], xalign=0); l.set_line_wrap(True); s.pack_start(l, False, False, 0)
+
         self._offer_hold([])          # stale offer must not survive a rescan
         self.body.show_all(); self._set_busy(False); self.logln("ready.")
         for line in d.get("sources", []): self.logln(line)
@@ -1354,6 +1432,7 @@ class App(Gtk.Window):
         flat_sel = [(cb.scope, cb.ref) for cb in self.checks["flatpak"] if cb.get_active()]
         flat_tot = {sc: sum(1 for cb in self.checks["flatpak"] if cb.scope == sc) for sc in ("user", "system")}
         apt_pkgs = [cb.pkgname for cb in self.checks["apt"] if cb.get_active()]
+        tools = [cb.tool for cb in self.checks["tools"] if cb.get_active()]
         # with a pinned downgrade pending, `apt-get upgrade` would refuse the whole run: name the packages instead
         apt_all = bool(apt_pkgs) and len(apt_pkgs) == len(self.checks["apt"]) and not getattr(self, "_downgrades", [])
         if gated and not self._flathub_ok():
@@ -1413,6 +1492,9 @@ class App(Gtk.Window):
                 self.logln(f"apt: updating the lists, then {'all' if whole else len(pkgs)} package(s) (password — holds honoured)…")
                 if not self.step("apt", helper("upgrade-all") if whole else helper("upgrade", *pkgs)):
                     failed.append("apt")
+            for tool in sorted(tools, key=lambda t: t != "deno"):          # Deno first: yt-dlp uses it
+                self.logln(f"⑤ {tool}: download, check, test run, install (password)…")
+                if not self.step(tool, helper("install-" + tool)): failed.append(tool)
             self.logln("✅ done." if not failed else "❌ finished with failures: " + ", ".join(failed))
 
         self._job(worker)

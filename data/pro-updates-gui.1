@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: GPL-3.0-or-later
-.TH PRO-UPDATES-GUI 1 "2026-10-09" "pro-updates 1.5.0" "User Commands"
+.TH PRO-UPDATES-GUI 1 "2026-12-20" "pro-updates 2.0.0" "User Commands"
 .SH NAME
 pro-updates-gui \- the Pro Updates window
 .SH SYNOPSIS
@@ -9,8 +9,16 @@ A GTK window with the same sections as
 .BR pro-updates (1),
 plus the transport policy (https only, or http allowed for a local mirror),
 when the package lists were last downloaded, which repository each browser,
-mail client and editor would update from, and builds from source described by
-build.json files.
+mail client and editor would update from, builds from source described by
+build.json files, and two programs kept in
+.IR /usr/local/bin :
+the yt-dlp nightly build, checked each time the window opens against a
+checksum list signed by the yt-dlp key pinned in
+.IR /usr/share/pro-updates/keys/yt-dlp.gpg ,
+and the Deno release pinned in
+.IR /usr/share/pro-updates/tools.json .
+Each is run once as nobody before it replaces the old file; on any failure the
+old file stays.
 .PP
 Changes are made only when you press a button. Root work goes through
 .I /usr/libexec/pro-updates/pro-updates-helper

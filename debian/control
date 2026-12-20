@@ -2,7 +2,7 @@ Source: pro-updates
 Section: admin
 Priority: optional
 Maintainer: defcom5-rockchip <286489597+defcom5-rockchip@users.noreply.github.com>
-Build-Depends: debhelper-compat (= 13), python3:any <!nocheck>
+Build-Depends: debhelper-compat (= 13), python3:any <!nocheck>, gpgv <!nocheck>
 Standards-Version: 4.7.2
 Homepage: https://github.com/defcom5-rockchip/pro-updates
 Vcs-Git: https://github.com/defcom5-rockchip/pro-updates.git
@@ -10,14 +10,16 @@ Rules-Requires-Root: no
 
 Package: pro-updates
 Architecture: all
-Depends: ${misc:Depends}, python3, python3-gi, gir1.2-gtk-3.0, python3-apt, pkexec
+Depends: ${misc:Depends}, python3, python3-gi, gir1.2-gtk-3.0, python3-apt, pkexec, gpgv
 Suggests: flatpak
 Description: update window for apt and Flatpak, with Ubuntu Pro (ESM) status
  Pro Updates lists the pending apt and Flatpak updates and applies the ones you
  tick. It shows which repository each browser, mail client and editor would
  update from, which packages are held (held packages are never upgraded), and,
  where the Ubuntu Pro client is installed, the universe fixes Canonical
- publishes only to Ubuntu Pro subscribers, with any free remedy.
+ publishes only to Ubuntu Pro subscribers, with any free remedy. It also keeps
+ yt-dlp (the nightly build, signature-checked against the pinned yt-dlp key)
+ and a pinned Deno in /usr/local/bin.
  .
  The window's root work goes through one small helper started with pkexec,
  which asks for the password each time: fixed commands, checked arguments, no

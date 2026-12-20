@@ -34,7 +34,7 @@ trademarks of Canonical Ltd.
 
 import configparser, glob, json, os, re, shutil, subprocess, sys, time
 
-__version__ = "1.5.0"
+__version__ = "2.0.0"
 if "--version" in sys.argv:             # answer before any scan: this used to hang under sudo
     print(f"pro-updates {__version__}"); raise SystemExit(0)
 

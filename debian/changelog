@@ -1,3 +1,24 @@
+pro-updates (2.0.0) resolute; urgency=medium
+
+  * New section: yt-dlp and Deno, outside apt, in /usr/local/bin. Each time
+    the window opens it looks up the newest yt-dlp nightly and checks that the
+    release's SHA2-256SUMS carries a good signature from the yt-dlp signing
+    key pinned in /usr/share/pro-updates/keys/yt-dlp.gpg (gpgv); the update is
+    offered ticked when the file there is one Pro Updates installed.
+  * Deno, which yt-dlp needs for YouTube, is pinned: one release (2.9.9) by
+    the checksums of its download and of the program in it
+    (/usr/share/pro-updates/tools.json). The window installs or repairs
+    exactly that file.
+  * Two new helper commands, install-yt-dlp and install-deno, without
+    arguments: https only, signature or pinned checksums, a test run as
+    nobody that must report the expected version, then one atomic move over
+    the old file. On any failure the old file stays; a file Pro Updates did
+    not install is backed up first. What it installed is recorded in
+    /var/lib/pro-updates/tools/. yt-dlp -U is never used.
+  * Depends on gpgv.
+
+ -- defcom5-rockchip <286489597+defcom5-rockchip@users.noreply.github.com>  Sun, 20 Dec 2026 14:16:58 +0000
+
 pro-updates (1.5.0) resolute; urgency=medium
 
   * Root work goes through one helper,

@@ -17,13 +17,21 @@ It accepts a fixed set of commands and checks every argument; nothing reaches a 
   install-flatpak             apt-get install flatpak
   https-sources HOST...       rewrite http://HOST to https://HOST in the apt sources
   repair-pins                 restore the distribution's vendor pin file
+  install-yt-dlp              install the newest yt-dlp nightly whose checksum list
+                              carries a good signature from the pinned yt-dlp key
+  install-deno                install the Deno build pinned in tools.json
 
 apt never removes a package here (--no-remove), waits up to five minutes for a
 running update to finish, and keeps your changed config files. apt's output is
 copied to /var/log/pro-updates.log; if the window goes away, apt keeps running to
 the end. The exit code is the failing command's own.
+
+The two tools are downloaded over https only, checked (signature or pinned
+checksums), run once as "nobody" to show their version, and only then moved over
+the old file in one step: on any failure the old file stays as it was.
 """
-import datetime, os, re, shutil, signal, stat, subprocess, sys, tempfile, time
+import datetime, hashlib, io, json, os, re, shutil, signal, stat, subprocess, sys, tempfile, time
+import urllib.error, urllib.request, zipfile
 
 APT_GET = "/usr/bin/apt-get"
 APT_MARK = "/usr/bin/apt-mark"
@@ -55,6 +63,17 @@ PKG_RE = re.compile(r"[a-z0-9][a-z0-9+.-]+(:[a-z0-9]+)?")
 HOST_RE = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:[0-9]{1,5})?")
 
 LAST = []                                         # output lines of the last run(), for retry decisions
+
+TOOLS_JSON = "/usr/share/pro-updates/tools.json"  # what to install, from where, and the pins
+TOOLS_STATE = os.path.join(STATE, "tools")        # <tool>.json: what Pro Updates installed last
+GPGV = "/usr/bin/gpgv"
+PYTHON = "/usr/bin/python3"
+HEX64 = re.compile(r"[0-9a-f]{64}")
+FPR_RE = re.compile(r"[0-9A-F]{40}")
+REPO_RE = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
+TAG_RE = re.compile(r"\d{4}\.\d{2}\.\d{2}(\.\d{1,6})?")      # yt-dlp's version and nightly tag format
+MAX_SUMS, MAX_SIG = 64 * 1024, 16 * 1024
+MAX_YTDLP, MAX_ZIP = 64 * 1024 * 1024, 160 * 1024 * 1024
 
 
 def die(msg, code=2):
@@ -107,6 +126,7 @@ def run(cmd):
         LAST.append(line)
         del LAST[:-200]
         say(line)
+    p.stdout.close()
     rc = p.wait()
     log = _log_write(log, f"=== exit {rc}\n".encode())
     if log:
@@ -362,6 +382,225 @@ def cmd_repair_pins(args):
     return cmd_refresh([])
 
 
+# ── tools outside apt: yt-dlp (signed nightly) and Deno (pinned) ──────────────
+# The window imports this file to check for updates as the user (the same code, no
+# root); only the install-* commands below change anything.
+
+class ToolError(Exception):
+    pass
+
+
+def load_tools(path=None):
+    """tools.json, checked field by field: anything unexpected is an error, not a default."""
+    with open(path or TOOLS_JSON) as fh: t = json.load(fh)
+    y, d = t["yt-dlp"], t["deno"]
+    if not REPO_RE.fullmatch(y["repo"]): raise ToolError("tools.json: bad yt-dlp repo")
+    if not FPR_RE.fullmatch(y["fingerprint"]): raise ToolError("tools.json: bad yt-dlp key fingerprint")
+    for k in ("asset", "sums"):
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", y[k]): raise ToolError(f"tools.json: bad yt-dlp {k}")
+    for tool in (y, d):
+        if not (os.path.isabs(tool["dest"]) and os.path.normpath(tool["dest"]) == tool["dest"]):
+            raise ToolError("tools.json: dest must be an absolute path")
+    if not os.path.isabs(y["keyring"]): raise ToolError("tools.json: keyring must be an absolute path")
+    if not re.fullmatch(r"\d+\.\d+\.\d+", d["version"]): raise ToolError("tools.json: bad Deno version")
+    for arch, b in d["builds"].items():
+        if not (b["url"].startswith("https://") and HEX64.fullmatch(b["zip_sha256"]) and HEX64.fullmatch(b["sha256"])
+                and isinstance(b["size"], int) and 0 < b["size"] <= MAX_ZIP
+                and re.fullmatch(r"[A-Za-z0-9._-]+", b["member"])):
+            raise ToolError(f"tools.json: bad Deno build for {arch}")
+    return t
+
+
+class _HttpsRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith("https://"): raise ToolError(f"refusing a redirect to {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k): return None
+
+
+UA = {"User-Agent": "pro-updates"}
+
+
+def https_get(url, limit, timeout=60):
+    """The body of an https URL (redirects stay on https), at most limit bytes."""
+    if not url.startswith("https://"): raise ToolError(f"not an https URL: {url}")
+    with urllib.request.build_opener(_HttpsRedirects).open(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
+        data = r.read(limit + 1)
+    if len(data) > limit: raise ToolError(f"{url}: larger than {limit} bytes")
+    return data
+
+
+def latest_tag(repo):
+    """The tag GitHub's /releases/latest redirects to (no API call, so no API rate limit)."""
+    url = f"https://github.com/{repo}/releases/latest"
+    try:
+        urllib.request.build_opener(_NoRedirects).open(urllib.request.Request(url, headers=UA, method="HEAD"), timeout=30)
+    except urllib.error.HTTPError as e:
+        loc = e.headers.get("Location", "") if e.code in (301, 302, 303, 307, 308) else ""
+        e.close()
+        m = re.fullmatch(r"https://github\.com/" + re.escape(repo) + r"/releases/tag/([^/?#]+)", loc)
+        if m and TAG_RE.fullmatch(m.group(1)): return m.group(1)
+        raise ToolError(f"{url}: no release tag in the answer ({e.code} {loc or 'no Location'})")
+    raise ToolError(f"{url}: expected a redirect to the newest release")
+
+
+def sig_ok(sums, sig, keyring, fingerprint):
+    """True when gpgv says sig is a good signature over sums by the key with this primary fingerprint."""
+    with tempfile.TemporaryDirectory() as home:
+        for name, data in (("sums", sums), ("sums.sig", sig)):
+            with open(os.path.join(home, name), "wb") as fh: fh.write(data)
+        r = subprocess.run([GPGV, "--status-fd", "1", "--keyring", keyring, "--",
+                            os.path.join(home, "sums.sig"), os.path.join(home, "sums")],
+                           capture_output=True, text=True, errors="replace",
+                           env={"PATH": "/usr/bin:/bin", "GNUPGHOME": home, "LC_ALL": "C"})
+    return r.returncode == 0 and any(l.split()[:2] == ["[GNUPG:]", "VALIDSIG"] and l.split()[-1] == fingerprint
+                                     for l in r.stdout.splitlines())
+
+
+def sums_entry(sums, name):
+    """The sha256 that a SHA2-256SUMS list gives for exactly this file name."""
+    hits = []
+    for line in sums.decode("utf-8", "replace").splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].lstrip("*") == name: hits.append(parts[0].lower())
+    if len(hits) != 1 or not HEX64.fullmatch(hits[0]):
+        raise ToolError(f"the checksum list has {len(hits)} usable lines for {name}")
+    return hits[0]
+
+
+def nightly(y):
+    """(tag, sha256) of the newest yt-dlp nightly, the checksum taken from a list signed by the pinned key."""
+    tag = latest_tag(y["repo"])
+    base = f"https://github.com/{y['repo']}/releases/download/{tag}/"
+    sums = https_get(base + y["sums"], MAX_SUMS)
+    if not sig_ok(sums, https_get(base + y["sums"] + ".sig", MAX_SIG), y["keyring"], y["fingerprint"]):
+        raise ToolError(f"{y['sums']} of {tag}: no good signature from the pinned yt-dlp key {y['fingerprint']}")
+    return tag, sums_entry(sums, y["asset"])
+
+
+def file_sha256(path):
+    try:
+        with open(path, "rb") as fh: return hashlib.file_digest(fh, "sha256").hexdigest()
+    except OSError:
+        return ""
+
+
+def read_state(tool):
+    try:
+        with open(os.path.join(TOOLS_STATE, tool + ".json")) as fh: s = json.load(fh)
+        return s if isinstance(s, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_state(tool, sha, version):
+    os.makedirs(TOOLS_STATE, mode=0o755, exist_ok=True)
+    p = os.path.join(TOOLS_STATE, tool + ".json")
+    with open(p + ".new", "w") as fh: json.dump({"sha256": sha, "version": version}, fh)
+    os.chmod(p + ".new", 0o644)
+    os.replace(p + ".new", p)
+
+
+def self_test(argv):
+    """Run a staged tool once as nobody (no root, no groups, empty environment); its stdout."""
+    r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=120, cwd="/",
+                       user="nobody", group="nogroup", extra_groups=[],
+                       env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/nonexistent", "LC_ALL": "C.UTF-8"})
+    if r.returncode: raise ToolError(f"the new file does not run (exit {r.returncode}): {(r.stderr or r.stdout).strip()[-300:]}")
+    return r.stdout
+
+
+def install_tool(tool, data, dest, test_argv, accept, version):
+    """Stage data, run test_argv(staged path) as nobody and require accept(its output),
+    then move it over dest in one step. A file at dest that Pro Updates did not put
+    there is copied to the backups first."""
+    os.makedirs(STAGE, mode=0o755, exist_ok=True)
+    stage = tempfile.mkdtemp(dir=STAGE)
+    try:
+        staged = os.path.join(stage, os.path.basename(dest))
+        with open(os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o755), "wb") as fh: fh.write(data)
+        os.chmod(staged, 0o755); os.chmod(stage, 0o755)          # checked: nobody may read and run it
+        out = self_test(test_argv(staged))
+        first = (out.strip().splitlines() or [""])[0][:120]
+        if not accept(out): raise ToolError(f"the new file says {first!r}, expected {version}")
+        say(f"{tool}: test run as nobody: {first}")
+        if os.path.lexists(dest) and read_state(tool).get("sha256") != file_sha256(dest):
+            b = backup_dir(); shutil.copy2(dest, os.path.join(b, os.path.basename(dest)), follow_symlinks=False)
+            say(f"{tool}: {dest} was not installed by Pro Updates; a copy is in {b}")
+        tmp = os.path.join(os.path.dirname(dest), "." + os.path.basename(dest) + ".pro-updates-new")
+        if os.path.lexists(tmp): os.remove(tmp)
+        os.makedirs(os.path.dirname(dest), mode=0o755, exist_ok=True)
+        try:
+            with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o755), "wb") as fh:
+                fh.write(data); fh.flush(); os.fsync(fh.fileno())
+            os.chmod(tmp, 0o755)
+            os.replace(tmp, dest)                                # the only step that changes dest
+        except BaseException:
+            if os.path.lexists(tmp): os.remove(tmp)
+            raise
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    sha = hashlib.sha256(data).hexdigest()
+    say(f"{tool}: {dest} = {version} (sha256 {sha})")
+    try:
+        write_state(tool, sha, version)
+    except OSError as e:
+        say(f"{tool}: installed, but the record in {TOOLS_STATE} was not written ({e.strerror}): "
+            "the window will call it not installed by Pro Updates", err=True)
+
+
+def tool_job(fn):
+    """A tool install as a helper command: a refusal names the reason and changes nothing."""
+    try:
+        return fn()
+    except (ToolError, OSError, urllib.error.URLError, subprocess.SubprocessError, zipfile.BadZipFile,
+            KeyError, ValueError) as e:
+        say(f"refused, nothing changed: {e}", err=True)
+        return 1
+
+
+def cmd_install_yt_dlp(args):
+    if args: die("install-yt-dlp takes no arguments")
+    def job():
+        y = load_tools()["yt-dlp"]
+        tag, want = nightly(y)
+        say(f"yt-dlp: newest nightly {tag}, signed checksum {want}")
+        if file_sha256(y["dest"]) == want:
+            write_state("yt-dlp", want, tag); say(f"yt-dlp: {y['dest']} is already {tag}"); return 0
+        data = https_get(f"https://github.com/{y['repo']}/releases/download/{tag}/{y['asset']}", MAX_YTDLP)
+        if hashlib.sha256(data).hexdigest() != want: raise ToolError(f"the download of {tag} does not match its signed checksum")
+        # it must run, and call itself the release it was downloaded as
+        install_tool("yt-dlp", data, y["dest"], lambda p: [PYTHON, "-I", p, "--version"],
+                     lambda out: out.strip() == tag, tag)
+        return 0
+    return tool_job(job)
+
+
+def cmd_install_deno(args):
+    if args: die("install-deno takes no arguments")
+    def job():
+        d = load_tools()["deno"]
+        arch = os.uname().machine
+        b = d["builds"].get(arch)
+        if not b: raise ToolError(f"no Deno build is pinned for {arch}")
+        if file_sha256(d["dest"]) == b["sha256"]:
+            write_state("deno", b["sha256"], d["version"]); say(f"deno: {d['dest']} is already the pinned {d['version']}"); return 0
+        z = https_get(b["url"], MAX_ZIP)
+        if hashlib.sha256(z).hexdigest() != b["zip_sha256"]: raise ToolError(f"{b['url']} does not match the pinned checksum")
+        with zipfile.ZipFile(io.BytesIO(z)) as zf:
+            info = zf.getinfo(b["member"])
+            if info.file_size != b["size"]: raise ToolError(f"{b['member']} in the zip is {info.file_size} bytes, pinned {b['size']}")
+            data = zf.read(info)
+        if hashlib.sha256(data).hexdigest() != b["sha256"]: raise ToolError(f"{b['member']} does not match the pinned checksum")
+        install_tool("deno", data, d["dest"], lambda p: [p, "--version"],
+                     lambda out: out.split()[:2] == ["deno", d["version"]], d["version"])
+        return 0
+    return tool_job(job)
+
+
 def outlive_the_window():
     """pkexec asks the kernel for SIGTERM when its parent dies (PR_SET_PDEATHSIG); unless a
     credential change clears it, that request survives into this process, and closing the
@@ -379,7 +618,7 @@ COMMANDS = {
     "refresh": cmd_refresh, "upgrade-all": cmd_upgrade_all, "upgrade": cmd_upgrade,
     "install-deb": cmd_install_deb, "hold": cmd_hold, "unhold": cmd_unhold,
     "install-flatpak": cmd_install_flatpak, "https-sources": cmd_https_sources,
-    "repair-pins": cmd_repair_pins,
+    "repair-pins": cmd_repair_pins, "install-yt-dlp": cmd_install_yt_dlp, "install-deno": cmd_install_deno,
 }
 
 if __name__ == "__main__":

@@ -9,6 +9,23 @@ Files: *
 Copyright: 2026 defcom5-rockchip
 License: GPL-3.0-or-later
 
+Files: data/keys/* tests/fixtures/*
+Copyright: the yt-dlp project
+License: Unlicense
+Comment: data/keys holds the yt-dlp project's public signing key (yt-dlp's
+ public.key; yt-dlp.gpg is the same key unarmored, as gpgv reads it).
+ tests/fixtures holds one nightly's SHA2-256SUMS and its signature, for the
+ signature tests.
+
+License: Unlicense
+ This is free and unencumbered software released into the public domain.
+ .
+ Anyone is free to copy, modify, publish, use, compile, sell, or distribute
+ this software, either in source code form or as a compiled binary, for any
+ purpose, commercial or non-commercial, and by any means.
+ .
+ The software is provided "as is", without warranty of any kind.
+
 License: GPL-3.0-or-later
  This program is free software: you can redistribute it and/or modify it under
  the terms of the GNU General Public License as published by the Free Software

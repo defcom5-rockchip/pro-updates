@@ -1,0 +1,25 @@
+{
+  "yt-dlp": {
+    "about": "yt-dlp, the nightly build. Signed by the yt-dlp project; the key below is pinned. Checked and offered each time the window opens.",
+    "repo": "yt-dlp/yt-dlp-nightly-builds",
+    "asset": "yt-dlp",
+    "sums": "SHA2-256SUMS",
+    "keyring": "/usr/share/pro-updates/keys/yt-dlp.gpg",
+    "fingerprint": "AC0CBBE6848D6A873464AF4E57CF65933B5A7581",
+    "dest": "/usr/local/bin/yt-dlp"
+  },
+  "deno": {
+    "about": "Deno, the JavaScript runtime yt-dlp uses for YouTube. One release, pinned here by its checksums (verified against the release's GitHub attestation when it was pinned); a new pin comes with a new Pro Updates.",
+    "version": "2.9.9",
+    "dest": "/usr/local/bin/deno",
+    "builds": {
+      "aarch64": {
+        "url": "https://github.com/denoland/deno/releases/download/v2.9.9/deno-aarch64-unknown-linux-gnu.zip",
+        "zip_sha256": "038787cef2029b4c8260abfea17bbfd7b7af2d62e023d4d629d0006848c36df1",
+        "member": "deno",
+        "size": 87971176,
+        "sha256": "f09244447cc8b457198f4979fd1533b7ad6d65816ac5260aecbe8d1d508e12a5"
+      }
+    }
+  }
+}

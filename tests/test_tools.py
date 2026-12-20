@@ -407,6 +407,12 @@ class Tools(unittest.TestCase):
         self.assertFalse(t.is_alive(), "file_sha256 blocked")
         self.assertEqual(got, {fifo: "", dev: ""})
 
+    def test_hashing_a_directory_leaks_nothing(self):
+        d = os.path.join(self.tmp.name, "a-dir"); os.mkdir(d)
+        before = len(os.listdir("/proc/self/fd"))
+        self.assertEqual([H.file_sha256(d) for _ in range(50)], [""] * 50)
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+
     def test_lock_is_root_only(self):
         os.makedirs(H.TOOLS_STATE, exist_ok=True)
         lock = os.path.join(H.TOOLS_STATE, ".lock")

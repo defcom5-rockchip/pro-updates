@@ -62,10 +62,10 @@ Each install downloads over https only (no proxy), checks the signature or the p
 the new file once as `nobody` (no input, no terminal, its whole process group stopped
 afterwards; it must report the version it was downloaded as), and only then moves it over
 the old one in one step. On any failure the old file stays as it was. One tool install runs
-at a time, and one password covers both tools; a dismissed password dialog skips every
-later step that needs one. What Pro Updates installed is recorded in
-`/var/lib/pro-updates/tools/`. The window never runs a program it finds there; it only
-compares the checksums of regular files.
+at a time, and one password covers both tools; when you dismiss Pro Updates' own password
+dialog, the later steps that need it are skipped (Flatpak's own dialog is not watched). What
+Pro Updates installed is recorded in `/var/lib/pro-updates/tools/`. The window never runs a
+program it finds there; it only compares the checksums of regular files.
 
 Trade-offs and what they mean for you:
 
@@ -75,17 +75,17 @@ Trade-offs and what they mean for you:
   group outlives it; closing those would need more machinery than the check is worth.
 - **One polkit action** covers the window's apt work and the tool downloads; either asks
   for the administrator password.
-- **Downloads have a deadline**: the body of each file within 600 s, so Deno's 41 MB
-  download needs about 70 KB/s. Connecting, headers and redirects are bounded only by a
-  30 s limit on each read. The window waits for GitHub's answer about the newest nightly
-  at most 20 s from the start of its scan, then shows the section without it (Refresh
-  asks again).
+- **Downloads have a deadline**: the data of each file within 600 s, so Deno's 41 MB
+  download needs about 70 KB/s. Connecting, headers, redirects and chunked-transfer framing
+  are bounded only by a 30 s limit on each read. The window waits for GitHub's answer about
+  the newest nightly at most 20 s from the start of its scan, then shows the section without
+  it (Refresh asks again).
 - **The pins move only with Pro Updates.** If yt-dlp starts signing with a new key, the
-  window says the check failed and installs nothing until a Pro Updates with the new key
-  is installed. `gpgv` does not know about revocation, so a key the yt-dlp project revokes
-  stays trusted here until a Pro Updates without it. If yt-dlp ever needs a newer Deno than
-  the pinned one, YouTube still plays but with fewer formats until then. On Pi-Desktop, a
-  newer Pro Updates comes with a new image.
+  window says the check failed and installs nothing until a Pro Updates with the new key is
+  installed. `gpgv` still accepts a signature from a key the yt-dlp project has revoked, so
+  a revoked key stays trusted here until a Pro Updates without it. If yt-dlp ever needs a
+  newer Deno than the pinned one, YouTube still plays but with fewer formats until then. On
+  Pi-Desktop, a newer Pro Updates comes with a new image.
 - **`yt-dlp -U` and `deno upgrade`.** As a user they fail (the files belong to root). With
   `sudo` they work, and the window then treats the file as not installed by Pro Updates
   (offered unticked). To go back to an older nightly on purpose:

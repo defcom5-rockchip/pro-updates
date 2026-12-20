@@ -125,6 +125,10 @@ class Window(unittest.TestCase):
         r = self.rows()["yt-dlp"]
         self.assertIsNone(r["offer"]); self.assertIn("no good signature", r["text"]); self.assertNotIn("reach", r["text"])
 
+    def test_yt_dlp_error_without_a_message_is_named(self):
+        self.github(TAG, error=ConnectionError())
+        self.check("yt-dlp", None, "couldn't reach GitHub", "ConnectionError")
+
     def test_yt_dlp_offline(self):
         self.github(TAG, error=urllib.error.URLError("no route"))
         self.check("yt-dlp", None, "couldn't reach GitHub")
@@ -189,6 +193,16 @@ class Window(unittest.TestCase):
             W.HELPER, sys.dont_write_bytecode = saved
         self.assertEqual(os.listdir(d), ["pro-updates-helper"])
 
+    def test_scan_backstop_still_takes_a_late_answer(self):
+        saved = (W.tools_scan, W.TOOLS_WAIT)
+        answer = {"error": None, "rows": [{"tool": "deno", "offer": None, "text": "late"}]}
+        W.tools_scan, W.TOOLS_WAIT = (lambda: time.sleep(0.5) or answer), 0.1      # after TOOLS_WAIT, within the backstop
+        try:
+            got = W.tools_scan_started()()
+        finally:
+            W.tools_scan, W.TOOLS_WAIT = saved
+        self.assertEqual(got, answer)
+
     def test_scan_has_a_backstop(self):
         saved = (W.tools_scan, W.TOOLS_WAIT)
         W.tools_scan, W.TOOLS_WAIT = (lambda: time.sleep(3) or {"error": None, "rows": []}), -29.8   # waits 0.2 s
@@ -224,10 +238,14 @@ class Window(unittest.TestCase):
     def test_apply_dismissed_apt_password_skips_the_tools(self):
         prompts, log = self.apply({"upgrade-all": 126})
         self.assertEqual(prompts, ["upgrade-all"]); self.assertTrue(any("⑤ yt-dlp/Deno skipped" in l for l in log), log)
+        self.assertIn("❌ finished with failures: apt, ⑤ yt-dlp/Deno (skipped)", log)
 
     def test_apply_dismissed_flatpak_password_skips_the_rest(self):
-        prompts, _ = self.apply({"install-flatpak": 126}, gated=True)
+        prompts, log = self.apply({"install-flatpak": 126}, gated=True)
         self.assertEqual(prompts, ["install-flatpak"])
+        self.assertTrue(any(l.startswith("❌ finished with failures:") and "apt (skipped)" in l and "⑤ yt-dlp/Deno (skipped)" in l
+                            for l in log), log)
+        self.assertFalse(any(l.startswith("apt: updating") or l.startswith("pre-flight") for l in log), log)
 
     def test_apply_failed_apt_still_offers_the_tools(self):
         prompts, _ = self.apply({"upgrade-all": 100})

@@ -616,7 +616,7 @@ def yt_dlp_row(H, y):
     except H.ToolError as e:           # a bad signature or answer is not "offline"
         return tool_row("yt-dlp", None, f"⚠ yt-dlp: the nightly check failed, nothing is offered — {e}")
     except Exception as e:
-        return tool_row("yt-dlp", None, f"⚠ yt-dlp: couldn't reach GitHub to check the nightly — {e or type(e).__name__}")
+        return tool_row("yt-dlp", None, f"⚠ yt-dlp: couldn't reach GitHub to check the nightly — {str(e) or type(e).__name__}")
     if H.file_sha256(y["dest"]) == want: return tool_row("yt-dlp", None, f"✓ yt-dlp {tag}, the newest nightly")
     if state == "ours": return tool_row("yt-dlp", "ticked", f"yt-dlp nightly {have} → {tag}")
     if state == "foreign":
@@ -624,8 +624,9 @@ def yt_dlp_row(H, y):
     return tool_row("yt-dlp", "unticked", f"Install the yt-dlp nightly {tag} as {y['dest']}")
 
 def deno_row(H, d, our_yt_dlp):
-    """Offered ticked while the yt-dlp there is Pro Updates' own and Deno was never installed
-    by it; unticked otherwise (also after you removed a Deno it had installed)."""
+    """A Deno from an older pin is offered ticked. A missing one is offered ticked while the
+    yt-dlp there is Pro Updates' own and Deno was never installed by it, and unticked
+    otherwise (also after you removed a Deno it had installed)."""
     arch = os.uname().machine; pin = d["builds"].get(arch)
     if not pin: return tool_row("deno", None, f"Deno: no build is pinned for {arch} (Pro Updates pins Deno for arm64)")
     state, have = installed(H, "deno", d["dest"])
@@ -807,7 +808,7 @@ class App(Gtk.Window):
         """One command of a job; True when it worked. Reports failures plainly."""
         rc = self.stream(cmd)
         if rc == 0: return True
-        if cmd[:1] == ["pkexec"] and rc == 126: self.dismissed = True     # later password steps are skipped
+        if cmd[:1] == ["pkexec"] and rc == 126: self.dismissed = True     # later pkexec steps are skipped
         # pkexec(1): 126 = the dialog was dismissed; 127 = not authorised or pkexec failed
         why = ({126: "the password dialog was dismissed", 127: "not authorised, or pkexec failed"}.get(rc, f"exit code {rc}")
                if cmd[:1] == ["pkexec"] else f"exit code {rc}")
@@ -1511,7 +1512,9 @@ class App(Gtk.Window):
                                + " from a plaintext source — the apt phase is skipped. Untick what needs it, "
                                "switch the source to https, or allow http.")
                     pkgs = []; failed.append("apt (plaintext source)")
-            if pkgs:
+            if pkgs and self.dismissed:
+                self.logln("apt skipped: a password dialog was dismissed"); failed.append("apt (skipped)")
+            elif pkgs:
                 if not whole:
                     # last line of defence: ask apt what it would ACTUALLY do with this
                     # selection, and name anything unticked it still intends to upgrade.
@@ -1523,9 +1526,7 @@ class App(Gtk.Window):
                     if removes: self.logln("⚠ apt would remove " + ", ".join(removes) + " — it will stop instead (nothing is removed here)")
                     if not extra and not removes: self.logln("pre-flight: selection is exact — nothing else pulled in ✓")
                 self.logln(f"apt: updating the lists, then {'all' if whole else len(pkgs)} package(s) (password — holds honoured)…")
-                if self.dismissed:
-                    self.logln("apt skipped: a password dialog was dismissed"); failed.append("apt (skipped)")
-                elif not self.step("apt", helper("upgrade-all") if whole else helper("upgrade", *pkgs)):
+                if not self.step("apt", helper("upgrade-all") if whole else helper("upgrade", *pkgs)):
                     failed.append("apt")
             if tool_sel and self.dismissed:
                 self.logln("⑤ yt-dlp/Deno skipped: a password dialog was dismissed"); failed.append("⑤ yt-dlp/Deno (skipped)")

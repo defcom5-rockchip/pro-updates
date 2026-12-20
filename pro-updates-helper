@@ -69,7 +69,7 @@ LAST = []                                         # output lines of the last run
 TOOLS_JSON = "/usr/share/pro-updates/tools.json"  # what to install, from where, and the pins
 TOOLS_STATE = os.path.join(STATE, "tools")        # <tool>.json: what Pro Updates installed last
 TOOLS = ("deno", "yt-dlp")                        # install order of install-tools (any order works)
-DEADLINE = 600                                    # seconds for the body of one download
+DEADLINE = 600                                    # seconds for the body data of one download
 TEST_RUN = 120                                    # seconds for the test run as nobody
 GPGV = "/usr/bin/gpgv"
 PYTHON = "/usr/bin/python3"
@@ -438,9 +438,10 @@ def _opener(redirects):
 
 
 def https_get(url, limit):
-    """The body of an https URL (redirects stay on https): at most limit bytes, the body
-    within DEADLINE seconds (Deno's 41 MB then needs about 70 KB/s). Connecting, headers and
-    redirects, and any single read, are bounded by the 30 s socket timeout only."""
+    """The body of an https URL (redirects stay on https): at most limit bytes, its data
+    within DEADLINE seconds (Deno's 41 MB then needs about 70 KB/s). Connecting, headers,
+    redirects and chunked-transfer framing, and any single read, are bounded by the 30 s
+    socket timeout only."""
     if not url.startswith("https://"): raise ToolError(f"not an https URL: {url}")
     end, data = time.monotonic() + DEADLINE, bytearray()
     with _opener(_HttpsRedirects).open(urllib.request.Request(url, headers=UA), timeout=30) as r:
@@ -495,7 +496,7 @@ def file_sha256(path):
     """sha256 of the regular file at path (symlinks followed); "" for anything else. Opened
     non-blocking, so a FIFO or a device there cannot hang the check."""
     try:
-        with open(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as fh:
+        with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK)) as fh:
             return hashlib.file_digest(fh, "sha256").hexdigest() if stat.S_ISREG(os.fstat(fh.fileno()).st_mode) else ""
     except OSError:
         return ""

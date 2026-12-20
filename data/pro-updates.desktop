@@ -3,7 +3,7 @@
 Type=Application
 Name=Pro Updates
 GenericName=Software Updates
-Comment=See and apply apt and Flatpak updates; shows each browser's update source and the held packages
+Comment=See and apply apt and Flatpak updates and the yt-dlp nightly; shows each browser's update source and the held packages
 Exec=pro-updates-gui
 Icon=pro-updates
 Terminal=false

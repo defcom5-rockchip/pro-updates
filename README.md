@@ -47,16 +47,44 @@ systemd user unit; install). Hidden when there are none.
   signature from the yt-dlp signing key pinned in this package (`gpgv`, fingerprint
   `AC0C BBE6 848D 6A87 3464 AF4E 57CF 6593 3B5A 7581`), and offers the update, ticked, when
   the file there is one Pro Updates installed. A yt-dlp that something else put there is
-  offered unticked and backed up before it is replaced. `yt-dlp -U` is never used.
+  offered unticked and backed up before it is replaced. It **never goes backwards**: a
+  nightly older than the one Pro Updates installed, or than `min_tag` in `tools.json`, is
+  refused, whatever GitHub calls "latest".
 - **Deno**, the JavaScript runtime yt-dlp needs for YouTube, **pinned**: one release, by the
   checksums of its download and of the program in it (`data/tools.json`), checked against
-  the release's GitHub attestation when the pin was made. The window installs or repairs
-  exactly that file; a newer Deno comes with a newer Pro Updates.
+  the release's GitHub attestation when the pin was made. Pinned for arm64 (aarch64) only.
+  The window installs or repairs exactly that file, and offers it ticked the first time
+  yt-dlp is there without it. A newer Deno comes with a newer Pro Updates.
 
-Each install downloads over https only, checks the signature or the pins, runs the new
-file once as `nobody` (it must report the version it was downloaded as), and only then
-moves it over the old one in one step. On any failure the old file stays as it was. What
-Pro Updates installed is recorded in `/var/lib/pro-updates/tools/`.
+Each install downloads over https only (no proxy), checks the signature or the pins, runs
+the new file once as `nobody` (no input, no terminal, its whole process group stopped
+afterwards; it must report the version it was downloaded as), and only then moves it over
+the old one in one step. On any failure the old file stays as it was. One tool install runs
+at a time, and one password covers both tools. What Pro Updates installed is recorded in
+`/var/lib/pro-updates/tools/`. The window never runs a program it finds there; it only
+compares checksums.
+
+Trade-offs and what they mean for you:
+
+- **The test run has the network.** It runs a file that already passed its signature or
+  pin check, only to prove that it starts; closing the network for it would need more
+  machinery than the check is worth.
+- **The pins move only with Pro Updates.** If yt-dlp starts signing with a new key, the
+  window says the check failed and installs nothing until a Pro Updates with the new key
+  is installed. If yt-dlp ever needs a newer Deno than the pinned one, YouTube still plays
+  but with fewer formats until then. On Pi-Desktop, a newer Pro Updates comes with a new
+  image.
+- **`yt-dlp -U` and `deno upgrade`.** As a user they fail (the files belong to root). With
+  `sudo` they work, and the window then treats the file as not installed by Pro Updates
+  (offered unticked). To go back to an older nightly on purpose:
+  `sudo yt-dlp --update-to nightly@TAG`.
+- **Another yt-dlp first on your PATH** (pip or pipx in `~/.local/bin`) is the one your
+  programs run. yt-dlp looks for Deno next to Python's scripts first, which is
+  `/usr/local/bin` here; another Deno needs `--js-runtimes deno:/path/to/deno`.
+- **Removing Pro Updates leaves both programs** in `/usr/local/bin` (they are not files of
+  the package), and nothing updates them any more; `sudo rm /usr/local/bin/yt-dlp
+  /usr/local/bin/deno` removes them. A purge also deletes the records, so a reinstalled
+  Pro Updates treats them as not its own.
 
 One **Apply Selected** button runs whatever is ticked.
 
@@ -69,8 +97,9 @@ bash install-pro-updates.sh          # builds the .deb (needs dpkg-dev, debhelpe
 ```
 
 Or build it yourself with `dpkg-buildpackage -b -us -uc` and `sudo apt install
-../pro-updates_2.0.0_all.deb`. `sudo apt remove pro-updates` takes it away again. The
-installer also removes a 1.x install from `/usr/local`, which would otherwise shadow it.
+../pro-updates_2.0.0_all.deb`. `sudo apt remove pro-updates` takes it away again (yt-dlp
+and Deno in `/usr/local/bin` stay; see ⑤). The installer also removes a 1.x install from
+`/usr/local`, which would otherwise shadow it.
 
 Audit first, change nothing:
 
@@ -84,8 +113,8 @@ pro-updates --check
   started with `pkexec` under its own polkit action (`io.github.defcom5-rockchip.pro-updates.helper`),
   which asks for your password each time (nothing is remembered). It accepts a fixed set of
   commands (refresh, upgrade, install a local .deb, hold/unhold, install flatpak, switch named
-  hosts to https, restore the vendor pin file, install yt-dlp or Deno as described above;
-  neither takes arguments), accepts only package names that are exactly
+  hosts to https, restore the vendor pin file, install yt-dlp and/or Deno as described
+  above, which takes only those two names), accepts only package names that are exactly
   one installed package (apt would otherwise expand them as patterns), checks host names and
   paths, installs a root-owned copy of a local .deb, and never runs a shell. apt's output also
   goes to `/var/log/pro-updates.log`, and apt finishes even if the window is closed. The
@@ -111,9 +140,11 @@ pro-updates --check
 
 Nothing runs in the background: no timer, no autostart. When you open it, it makes DNS
 lookups of the update hosts it lists, asks your Flatpak remotes (if any) for updates, and
-fetches the newest yt-dlp nightly's tag, checksum list and signature from `github.com`.
-Applying contacts your apt sources; Flathub only after you agree; the Builds section
-contacts `api.github.com` and the download URL only when a `build.json` asks for it.
+fetches the newest yt-dlp nightly's tag, checksum list and signature from `github.com`
+(which redirects the files to `release-assets.githubusercontent.com`), without a proxy.
+Applying contacts your apt sources; Flathub only after you agree; yt-dlp and Deno come from
+the same GitHub hosts (the yt-dlp nightly repository and `denoland/deno`); the Builds
+section contacts `api.github.com` and the download URL only when a `build.json` asks for it.
 
 ## Design notes
 
@@ -135,15 +166,18 @@ leak is which packages and versions you fetch.
 
 ## Requirements
 
-Debian/Ubuntu with `apt`, `python3-gi` + `gir1.2-gtk-3.0`, `python3-apt`, `pkexec` and
-`gpgv` (the package depends on them). `flatpak` for the Flatpak sections (installed on first use
-if you agree), and the Ubuntu Pro client for section ①.
+Debian/Ubuntu with `apt`, Python 3.11 or newer, `python3-gi` + `gir1.2-gtk-3.0`,
+`python3-apt`, `pkexec`, `gpgv` and `ca-certificates` (the package depends on them).
+`flatpak` for the Flatpak sections (installed on first use if you agree), and the Ubuntu Pro
+client for section ①.
 
 ## Tests
 
 ```sh
-python3 -m unittest discover -s tests     # the root helper, without root or network
+python3 -m unittest discover -s tests     # the root helper and the window's ⑤ section, without root or network
 ```
+
+Run as root, the tests also try the real test run as `nobody`.
 
 ## Related
 

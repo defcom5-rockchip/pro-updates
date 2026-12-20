@@ -1,7 +1,9 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# purge: drop Pro Updates' state, staging dir and log. Backups of apt source and pin
-# files in /var/backups/pro-updates are kept: they are copies of your configuration.
+# purge: drop Pro Updates' state (also the records of yt-dlp and Deno), staging dir and
+# log. Kept: /var/backups/pro-updates (copies of apt source and pin files, and of any
+# yt-dlp or Deno that Pro Updates replaced), and /usr/local/bin/yt-dlp and deno, which are
+# not files of this package (sudo rm them to remove them).
 # Holds made with "Hold back" are left in place (apt-mark showhold lists them).
 set -e
 if [ "$1" = purge ]; then

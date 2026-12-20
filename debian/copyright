@@ -13,7 +13,7 @@ Files: data/keys/* tests/fixtures/*
 Copyright: the yt-dlp project
 License: Unlicense
 Comment: data/keys holds the yt-dlp project's public signing key (yt-dlp's
- public.key; yt-dlp.gpg is the same key unarmored, as gpgv reads it).
+ public.key; yt-dlp.pgp is the same key unarmored, as gpgv reads it).
  tests/fixtures holds one nightly's SHA2-256SUMS and its signature, for the
  signature tests.
 

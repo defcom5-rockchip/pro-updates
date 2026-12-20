@@ -14,11 +14,12 @@ build.json files, and two programs kept in
 .IR /usr/local/bin :
 the yt-dlp nightly build, checked each time the window opens against a
 checksum list signed by the yt-dlp key pinned in
-.IR /usr/share/pro-updates/keys/yt-dlp.gpg ,
+.IR /usr/share/pro-updates/keys/yt-dlp.pgp ,
 and the Deno release pinned in
-.IR /usr/share/pro-updates/tools.json .
+.I /usr/share/pro-updates/tools.json
+(arm64 only). A yt-dlp nightly older than the installed one is never offered.
 Each is run once as nobody before it replaces the old file; on any failure the
-old file stays.
+old file stays. The window never runs a file it finds there.
 .PP
 Changes are made only when you press a button. Root work goes through
 .I /usr/libexec/pro-updates/pro-updates-helper
@@ -29,6 +30,20 @@ window. A system-wide Flatpak update follows Flatpak's own polkit rules
 (by default no password for updating apps that are already installed).
 The helper's apt output is also written to
 .IR /var/log/pro-updates.log .
+.SH FILES
+.TP
+.I /usr/local/bin/yt-dlp
+.TQ
+.I /usr/local/bin/deno
+The two programs. They are not files of the package: removing or purging
+pro-updates leaves them in place.
+.TP
+.I /var/lib/pro-updates/tools/
+What Pro Updates installed there (checksum and version); a file whose checksum
+does not match is treated as not installed by Pro Updates. Deleted on purge.
+.TP
+.I /var/backups/pro-updates/
+Copies of files Pro Updates replaced and did not install itself.
 .SH ENVIRONMENT
 .TP
 .B PROUPDATES_BUILD_DIRS

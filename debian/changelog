@@ -3,21 +3,25 @@ pro-updates (2.0.0) resolute; urgency=medium
   * New section: yt-dlp and Deno, outside apt, in /usr/local/bin. Each time
     the window opens it looks up the newest yt-dlp nightly and checks that the
     release's SHA2-256SUMS carries a good signature from the yt-dlp signing
-    key pinned in /usr/share/pro-updates/keys/yt-dlp.gpg (gpgv); the update is
-    offered ticked when the file there is one Pro Updates installed.
-  * Deno, which yt-dlp needs for YouTube, is pinned: one release (2.9.9) by
-    the checksums of its download and of the program in it
+    key pinned in /usr/share/pro-updates/keys/yt-dlp.pgp (gpgv); the update is
+    offered ticked when the file there is one Pro Updates installed. A nightly
+    older than the installed one, or than min_tag in tools.json, is refused.
+  * Deno, which yt-dlp needs for YouTube, is pinned: one release (2.9.9, arm64)
+    by the checksums of its download and of the program in it
     (/usr/share/pro-updates/tools.json). The window installs or repairs
-    exactly that file.
-  * Two new helper commands, install-yt-dlp and install-deno, without
-    arguments: https only, signature or pinned checksums, a test run as
-    nobody that must report the expected version, then one atomic move over
-    the old file. On any failure the old file stays; a file Pro Updates did
-    not install is backed up first. What it installed is recorded in
-    /var/lib/pro-updates/tools/. yt-dlp -U is never used.
-  * Depends on gpgv.
+    exactly that file, and offers it ticked the first time yt-dlp is there
+    without it.
+  * New helper command install-tools (yt-dlp and/or deno, one password for
+    both): https only, no proxy, signature or pinned checksums, a test run as
+    nobody (no input, own session, process group stopped afterwards) that must
+    report the expected version, then one atomic move over the old file, one
+    install at a time. On any failure the old file stays; a file Pro Updates
+    did not install is backed up first. What it installed is recorded in
+    /var/lib/pro-updates/tools/. The window never runs a file it finds there.
+  * Removing Pro Updates leaves yt-dlp and Deno in /usr/local/bin.
+  * Depends on gpgv, ca-certificates and python3 (>= 3.11).
 
- -- defcom5-rockchip <286489597+defcom5-rockchip@users.noreply.github.com>  Sun, 20 Dec 2026 14:16:58 +0000
+ -- defcom5-rockchip <286489597+defcom5-rockchip@users.noreply.github.com>  Sun, 20 Dec 2026 21:32:41 +0000
 
 pro-updates (1.5.0) resolute; urgency=medium
 

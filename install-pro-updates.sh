@@ -33,7 +33,7 @@ remove_legacy() {
 if [ "${1:-}" = "--uninstall" ]; then
 	if dpkg -s pro-updates >/dev/null 2>&1; then sudo apt-get remove -y pro-updates; fi
 	remove_legacy
-	say "uninstalled. A Flathub remote you added stays (flatpak remote-delete --user flathub removes it)."
+	say "uninstalled. A Flathub remote you added stays (flatpak remote-delete --user flathub removes it), and so do /usr/local/bin/yt-dlp and deno (sudo rm removes them)."
 	exit 0
 fi
 
